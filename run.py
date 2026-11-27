@@ -6,10 +6,11 @@ with one command:
 
     python run.py
 
-Optional subcommands for YOLOv8 training & standalone tracking:
+Optional subcommands for YOLO26x training, export & standalone tracking:
     python run.py extract --video match.mp4   # 1. Extract frames to dataset/raw/
-    python run.py train                       # 2. Train YOLOv8n for 50 epochs on cuda:0
-    python run.py track                       # 3. Run standalone OpenCV live tracker window
+    python run.py train                       # 2. Train YOLO26x for 50 epochs on cuda:0
+    python run.py export                      # 3. Export best.pt to TensorRT FP16 (.engine)
+    python run.py track                       # 4. Run standalone OpenCV live tracker window
 """
 
 from multiprocessing import freeze_support
@@ -127,6 +128,9 @@ def main() -> None:
 			sys.exit(subprocess.call([sys.executable, os.path.join(ROOT_DIR, "1_extract_frames.py"), *rest]))
 		elif cmd == "train":
 			sys.exit(subprocess.call([sys.executable, os.path.join(ROOT_DIR, "2_train_model.py"), *rest]))
+		elif cmd == "export":
+			target = ["--export-only", *(rest if rest else ["best.pt"])]
+			sys.exit(subprocess.call([sys.executable, os.path.join(ROOT_DIR, "2_train_model.py"), *target]))
 		elif cmd == "track":
 			sys.exit(subprocess.call([sys.executable, os.path.join(ROOT_DIR, "3_live_tracking.py"), *rest]))
 		elif cmd in ("-h", "--help", "help"):

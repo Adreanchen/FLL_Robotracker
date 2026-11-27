@@ -21,6 +21,8 @@ env/
 runs/
 *.pt
 !models/best.pt
+*.engine
+*.onnx
 
 # Dataset label cache
 *.cache

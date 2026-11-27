@@ -1,11 +1,11 @@
 """
 3_live_tracking.py
 ------------------
-Real-time FLL LEGO Robot YOLOv8 GPU Tracker with Smooth Optical Zoom & Panning.
+Real-time FLL LEGO Robot YOLO26x GPU Tracker with Smooth Optical Zoom & Panning.
 
 Features:
 - Opens webcam (`cv2.VideoCapture(0)`) with low-latency MJPG capture & auto-reconnect on disconnect.
-- Runs custom-trained YOLOv8 weights (`best.pt`) on the GPU (`device='cuda:0'`) with FP16 acceleration.
+- Runs custom-trained YOLO26x weights (`best.engine` / `best.pt`) on the GPU (`device='cuda:0'`) with FP16 acceleration.
 - Strictly tracks the "robot" class while rejecting human hands, arms, and shadows via configurable
   confidence (`CONF_THRESHOLD`), bounding-box geometry, and motion gating.
 - Calculates real-time (X, Y) center coordinates, draws bounding boxes + telemetry HUD, and drives a
@@ -52,23 +52,22 @@ except ImportError as exc:
 # TUNABLE TRACKING & FALSE-POSITIVE REJECTION PARAMETERS
 # =====================================================================
 # 1. CONF_THRESHOLD (0.0 .. 1.0):
-#    Minimum YOLOv8 confidence score required to accept a "robot" detection.
+#    Minimum YOLO26x confidence score required to accept a "robot" detection.
 #    - Increase (e.g. 0.60 - 0.75) if human hands, sleeves, or shadows trigger false positives.
 #    - Decrease (e.g. 0.40 - 0.50) if the robot is missed during fast turns or motion blur.
 CONF_THRESHOLD = 0.55
 
-# 2. IOU_THRESHOLD (0.0 .. 1.0):
-#    Non-Maximum Suppression (NMS) overlap threshold so a single robot never gets duplicate boxes.
-IOU_THRESHOLD = 0.45
-
-# 3. AREA & ASPECT RATIO GUARDS:
+# 2. AREA & ASPECT RATIO GUARDS:
 #    Rejects tiny mat specks (< MIN_BOX_AREA_RATIO) and large human arms/torsos leaning over the
 #    table (> MAX_BOX_AREA_RATIO).
 MIN_BOX_AREA_RATIO = 0.0015
 MAX_BOX_AREA_RATIO = 0.35
 
-# 4. SMOOTH CAMERA ZOOM & FLUID-HEAD PANNING PHYSICS:
+# 3. SMOOTH CAMERA ZOOM & FLUID-HEAD PANNING PHYSICS:
 TARGET_FPS = 60
+# Maximum frames per second to run AI/motion analysis (video capture, smooth zoom, HUD, and hotkeys still run at full FPS).
+# Change this value (e.g. 10, 15, 30) to adjust the analysis rate, or set to <= 0 or None to analyze every frame.
+ANALYSIS_FPS = 15
 ROBOT_ZOOM_W = 0.58          # Zoomed window width as fraction of full frame width
 ROBOT_ZOOM_ASPECT = 9.0 / 16.0
 ROBOT_ZOOM_H_MAX = 0.62
@@ -88,25 +87,38 @@ def enable_high_res_timer() -> None:
 			pass
 
 
-def resolve_weights_path(preferred: str) -> str:
-	"""Finds `best.pt` across common output locations or falls back to `yolov8n.pt`."""
-	candidates = [
-		preferred,
-		"best.pt",
-		os.path.join("models", "best.pt"),
-		os.path.join("runs", "detect", "fll_robot_yolov8n", "weights", "best.pt"),
-		os.path.join("runs", "detect", "train", "weights", "best.pt"),
-	]
+def resolve_weights_path(preferred: str, use_cuda: bool = False) -> str:
+	"""Finds trained `.engine` / `.pt` weights across common output locations or falls back to `yolo26x.pt`."""
+	candidates = []
+	if preferred and preferred != "best.pt":
+		candidates.append(preferred)
+	if use_cuda:
+		candidates.extend(
+			[
+				"best.engine",
+				os.path.join("models", "best.engine"),
+				os.path.join("runs", "detect", "fll_robot_yolo26x", "weights", "best.engine"),
+			]
+		)
+	candidates.extend(
+		[
+			preferred,
+			"best.pt",
+			os.path.join("models", "best.pt"),
+			os.path.join("runs", "detect", "fll_robot_yolo26x", "weights", "best.pt"),
+			os.path.join("runs", "detect", "train", "weights", "best.pt"),
+		]
+	)
 	for path in candidates:
 		if path and os.path.isfile(path):
 			return path
 
 	print(
 		f"[WARN] Custom trained weights '{preferred}' not found yet.\n"
-		"[WARN] Falling back to base 'yolov8n.pt' so you can test the live tracking pipeline now.\n"
+		"[WARN] Falling back to base 'yolo26x.pt' so you can test the live tracking pipeline now.\n"
 		"[WARN] Run `python 2_train_model.py` after labeling to generate your custom `best.pt`."
 	)
-	return "yolov8n.pt"
+	return "yolo26x.pt"
 
 
 def open_camera_robust(source, width: int = 1280, height: int = 720, fps: int = TARGET_FPS):
@@ -400,7 +412,7 @@ def select_best_robot_detection(
 	frame: Optional[np.ndarray] = None,
 ) -> Optional[Tuple[int, int, int, int, int, int, float]]:
 	"""
-	Extracts the best "robot" bounding box `(x1, y1, x2, y2, cx, cy, conf)` from YOLOv8 output.
+	Extracts the best "robot" bounding box `(x1, y1, x2, y2, cx, cy, conf)` from YOLO26x output.
 	Applies confidence, area, skin/hand rejection, and optional movement filtering.
 	"""
 	if not results or len(results) == 0:
@@ -934,9 +946,8 @@ def run_live_tracking(
 	weights_path: str = "best.pt",
 	source=0,
 	conf_threshold: float = CONF_THRESHOLD,
-	iou_threshold: float = IOU_THRESHOLD,
 	device: str = "cuda:0",
-	imgsz: int = 640,
+	imgsz: int = 1280,
 	require_motion: bool = False,
 ) -> None:
 	enable_high_res_timer()
@@ -955,10 +966,10 @@ def run_live_tracking(
 		device = "cpu"
 	use_half = device.startswith("cuda")
 
-	resolved_weights = resolve_weights_path(weights_path)
-	is_custom_best = os.path.basename(resolved_weights).lower() == "best.pt"
-	print(f"[INFO] Loading YOLOv8 weights: {resolved_weights} on {device} (FP16={use_half})")
-	model = YOLO(resolved_weights)
+	resolved_weights = resolve_weights_path(weights_path, use_cuda=use_half)
+	is_custom_best = os.path.basename(resolved_weights).lower() in ("best.pt", "best.engine")
+	print(f"[INFO] Loading YOLO26x weights: {resolved_weights} on {device} (FP16={use_half})")
+	model = YOLO(resolved_weights, task="detect")
 
 	print(f"[INFO] Opening camera source: {source}...")
 	cap = open_camera_robust(source)
@@ -983,9 +994,11 @@ def run_live_tracking(
 	last_detection: Optional[Tuple[int, int, int, int, int, int, float]] = None
 	last_seen_time = 0.0
 	last_center: Optional[Tuple[int, int]] = None
+	analysis_interval = (1.0 / ANALYSIS_FPS) if (ANALYSIS_FPS is not None and ANALYSIS_FPS > 0) else 0.0
+	last_analysis_time: Optional[float] = None
 	view_mode = 0  # 0 = Split View (Tracker HUD + Smooth Zoom), 1 = Smooth Zoom Only, 2 = Tracker HUD Only
 
-	window_name = "FLL YOLOv8 Robot Tracker (q: quit | v: view | m: motion-gate | +/-: conf)"
+	window_name = "FLL YOLO26x Robot Tracker (q: quit | v: view | m: motion-gate | +/-: conf)"
 	cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
 
 	prev_time = time.perf_counter()
@@ -1022,54 +1035,62 @@ def run_live_tracking(
 
 			disconnect_streak = 0
 			frame_h, frame_w = frame.shape[:2]
-			motion_mask = motion_gate.get_motion_mask(frame)
 
-			# Run YOLOv8 inference on GPU
-			with torch.inference_mode():
-				results = model.predict(
-					source=frame,
-					device=device,
-					conf=conf_threshold,
-					iou=iou_threshold,
-					imgsz=imgsz,
-					half=use_half,
-					verbose=False,
-				)
-
-			det = select_best_robot_detection(
-				results=results,
-				frame_w=frame_w,
-				frame_h=frame_h,
-				conf_threshold=conf_threshold,
-				last_center=last_center,
-				motion_gate=motion_gate,
-				motion_mask=motion_mask,
-				require_motion=require_motion,
-				frame=frame,
+			should_analyze = (
+				last_analysis_time is None
+				or analysis_interval <= 0.0
+				or (now - last_analysis_time) >= analysis_interval
 			)
+			if should_analyze:
+				last_analysis_time = now
+				motion_mask = motion_gate.get_motion_mask(frame)
 
-			# Fallback 1: Moving LEGO robot contour tracker (rejecting human hands/arms)
-			if det is None:
-				det = detect_motion_fallback(
-					motion_mask=motion_mask,
+				# Run YOLO26x inference on GPU (natively NMS-free)
+				with torch.inference_mode():
+					results = model.predict(
+						source=frame,
+						device=device,
+						conf=conf_threshold,
+						nms=False,
+						imgsz=imgsz,
+						half=use_half,
+						verbose=False,
+					)
+
+				det = select_best_robot_detection(
+					results=results,
 					frame_w=frame_w,
 					frame_h=frame_h,
-					frame=frame,
+					conf_threshold=conf_threshold,
 					last_center=last_center,
+					motion_gate=motion_gate,
+					motion_mask=motion_mask,
+					require_motion=require_motion,
+					frame=frame,
 				)
 
-			# Fallback 2: Visual stationary LEGO robot detector (launch areas & field)
-			if det is None and not require_motion:
-				det = detect_stationary_lego_robot(frame, last_center=last_center)
+				# Fallback 1: Moving LEGO robot contour tracker (rejecting human hands/arms)
+				if det is None:
+					det = detect_motion_fallback(
+						motion_mask=motion_mask,
+						frame_w=frame_w,
+						frame_h=frame_h,
+						frame=frame,
+						last_center=last_center,
+					)
 
-			if det is not None:
-				last_detection = det
-				last_seen_time = now
-				last_center = (det[4], det[5])
-			elif last_detection is not None and (now - last_seen_time) > OUT_OF_FRAME_HOLD_SEC:
-				# Robot is out of frame or stopped moving -> clear focus
-				last_detection = None
-				last_center = None
+				# Fallback 2: Visual stationary LEGO robot detector (launch areas & field)
+				if det is None and not require_motion:
+					det = detect_stationary_lego_robot(frame, last_center=last_center)
+
+				if det is not None:
+					last_detection = det
+					last_seen_time = now
+					last_center = (det[4], det[5])
+				elif last_detection is not None and (now - last_seen_time) > OUT_OF_FRAME_HOLD_SEC:
+					# Robot is out of frame or stopped moving -> clear focus
+					last_detection = None
+					last_center = None
 
 			active_target = (last_detection[4], last_detection[5]) if last_detection is not None else None
 			wx, wy, win_w, win_h = camera_ctrl.update(frame_w, frame_h, active_target, dt)
@@ -1157,6 +1178,8 @@ def run_live_tracking(
 				camera_ctrl.reset(frame_w, frame_h)
 				last_detection = None
 				last_center = None
+				last_seen_time = 0.0
+				last_analysis_time = None
 			elif key in (ord("m"), ord("M")):
 				require_motion = not require_motion
 				print(f"[INFO] Motion gate set to: {require_motion}")
@@ -1185,14 +1208,14 @@ def run_live_tracking(
 
 def parse_args():
 	parser = argparse.ArgumentParser(
-		description="Real-time YOLOv8 FLL LEGO Robot Tracker with GPU acceleration and smooth zoom."
+		description="Real-time YOLO26x FLL LEGO Robot Tracker with GPU acceleration and smooth zoom."
 	)
 	parser.add_argument(
 		"--weights",
 		"-w",
 		type=str,
 		default="best.pt",
-		help="Path to trained YOLOv8 weights (default: best.pt)",
+		help="Path to trained YOLO26x weights (default: best.pt)",
 	)
 	parser.add_argument(
 		"--source",
@@ -1209,12 +1232,6 @@ def parse_args():
 		help=f"Confidence threshold 0..1 to reject hands/shadows (default: {CONF_THRESHOLD})",
 	)
 	parser.add_argument(
-		"--iou",
-		type=float,
-		default=IOU_THRESHOLD,
-		help=f"NMS IoU threshold (default: {IOU_THRESHOLD})",
-	)
-	parser.add_argument(
 		"--device",
 		type=str,
 		default="auto",
@@ -1223,8 +1240,8 @@ def parse_args():
 	parser.add_argument(
 		"--imgsz",
 		type=int,
-		default=640,
-		help="YOLOv8 inference image size (default: 640)",
+		default=1280,
+		help="YOLO26x inference image size (default: 1280)",
 	)
 	parser.add_argument(
 		"--track-stationary",
@@ -1249,7 +1266,6 @@ if __name__ == "__main__":
 			weights_path=args.weights,
 			source=src,
 			conf_threshold=args.conf,
-			iou_threshold=args.iou,
 			device=args.device,
 			imgsz=args.imgsz,
 			require_motion=bool(args.require_motion),

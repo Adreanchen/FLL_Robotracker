@@ -3,7 +3,7 @@
 -------------------
 Extracts frames from a single FLL match recording (`--video`) or a directory of
 recordings (`--video-dir videos`), with optional automated LEGO robot bounding-box
-labeling (`--auto-label`) to build a complete YOLOv8 training & validation dataset
+labeling (`--auto-label`) to build a complete YOLO26x training & validation dataset
 in `dataset/train/` and `dataset/valid/`.
 
 Usage:
@@ -36,7 +36,7 @@ LEFT_TABLE_INNER = (330, 108, 646, 678)
 RIGHT_TABLE_INNER = (682, 108, 1016, 686)
 WATER_BOTTLE_EXCLUSION = (330, 195, 385, 265)
 
-# Single-table crop regions (for training YOLOv8 on both dual-table and single-table views)
+# Single-table crop regions (for training YOLO26x on both dual-table and single-table views)
 LEFT_TABLE_CROP = (320, 50, 656, 695)
 RIGHT_TABLE_CROP = (672, 50, 1026, 695)
 
@@ -464,7 +464,7 @@ def format_yolo_labels(
 	crop_rect: Optional[Tuple[int, int, int, int]] = None,
 ) -> List[str]:
 	"""
-	Formats a list of pixel bounding boxes `(x1, y1, x2, y2)` into normalized YOLOv8
+	Formats a list of pixel bounding boxes `(x1, y1, x2, y2)` into normalized YOLO
 	label lines (`0 cx cy w h`). If `crop_rect` is given, intersects and translates boxes
 	into the crop coordinate space.
 	"""
@@ -516,7 +516,7 @@ def save_sample_pair(
 	split_dir: Path,
 	encode_params: List[int],
 ) -> None:
-	"""Writes an image `.jpg` and its corresponding YOLOv8 `.txt` label file."""
+	"""Writes an image `.jpg` and its corresponding YOLO `.txt` label file."""
 	img_path = split_dir / "images" / f"{stem}.jpg"
 	lbl_path = split_dir / "labels" / f"{stem}.txt"
 	cv2.imwrite(str(img_path), img, encode_params)
@@ -683,7 +683,7 @@ def build_auto_labeled_dataset(
 	neg_pct = (total_neg / float(max(1, total_imgs))) * 100.0
 
 	print("\n" + "=" * 68)
-	print("[SUCCESS] Automated LEGO Robot YOLOv8 Dataset Built Successfully!")
+	print("[SUCCESS] Automated LEGO Robot YOLO26x Dataset Built Successfully!")
 	print(f"  Train split : {stats['train_images']} images ({stats['train_positive']} pos, {stats['train_negative']} neg, {stats['train_boxes']} robot boxes)")
 	print(f"  Valid split : {stats['valid_images']} images ({stats['valid_positive']} pos, {stats['valid_negative']} neg, {stats['valid_boxes']} robot boxes)")
 	print(f"  Total       : {total_imgs} images ({neg_pct:.1f}% hard-negative frames)")
@@ -693,7 +693,7 @@ def build_auto_labeled_dataset(
 
 def parse_args():
 	parser = argparse.ArgumentParser(
-		description="Extract frames and optionally auto-label FLL LEGO robot videos for YOLOv8 training."
+		description="Extract frames and optionally auto-label FLL LEGO robot videos for YOLO26x training."
 	)
 	parser.add_argument(
 		"--video",

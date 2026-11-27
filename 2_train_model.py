@@ -1,14 +1,15 @@
 """
 2_train_model.py
 ----------------
-Fine-tunes a YOLOv8n (`yolov8n.pt`) object detection model on a single class ("robot")
+Fine-tunes a YOLO26x (`yolo26x.pt`) object detection model on a single class ("robot")
 using your Roboflow-labeled `data.yaml` dataset for 50 epochs on the GPU (`device='cuda:0'`).
 
 After training completes, the best weights are automatically copied to `./best.pt`
-and `./models/best.pt` so `3_live_tracking.py` can run immediately.
+and `./models/best.pt` (and exported to TensorRT FP16 `./best.engine` / `./models/best.engine`
+when running on CUDA) so `3_live_tracking.py` can run immediately.
 
 Usage:
-    python 2_train_model.py --data data.yaml --epochs 50 --imgsz 640 --batch 16
+    python 2_train_model.py --data data.yaml --epochs 50 --imgsz 1280 --batch 32
 """
 
 import argparse
@@ -20,10 +21,10 @@ import torch
 from ultralytics import YOLO
 
 DEFAULT_DATA_YAML = "data.yaml"
-DEFAULT_BASE_MODEL = "yolov8n.pt"
+DEFAULT_BASE_MODEL = "yolo26x.pt"
 DEFAULT_EPOCHS = 50
-DEFAULT_IMGSZ = 640
-DEFAULT_BATCH = 16
+DEFAULT_IMGSZ = 1280
+DEFAULT_BATCH = 32
 DEFAULT_DEVICE = "auto"
 
 
@@ -57,6 +58,46 @@ def resolve_training_device(device: str = DEFAULT_DEVICE) -> str:
 		return "cpu"
 
 
+def export_tensorrt_engine(
+	weights_path: Path,
+	imgsz: int = DEFAULT_IMGSZ,
+	device: str = "cuda:0",
+) -> Path:
+	"""
+	Exports trained `.pt` weights to an FP16 TensorRT `.engine` (natively end-to-end
+	without NMS for YOLO26) and copies it to `./best.engine` and `./models/best.engine`.
+	"""
+	weights_path = Path(weights_path).resolve()
+	if not weights_path.is_file():
+		raise FileNotFoundError(f"Cannot export TensorRT engine: weights not found at '{weights_path}'.")
+
+	print(f"[INFO] Exporting TensorRT FP16 engine from {weights_path} (imgsz={imgsz}, device={device})...")
+	model = YOLO(str(weights_path))
+	exported = model.export(format="engine", half=True, imgsz=imgsz, device=device)
+	exported_path = Path(exported).resolve() if exported else weights_path.with_suffix(".engine")
+	if not exported_path.is_file():
+		candidate = weights_path.with_suffix(".engine")
+		if candidate.is_file():
+			exported_path = candidate.resolve()
+		else:
+			raise FileNotFoundError(f"TensorRT export finished, but engine file was not found at '{exported_path}'.")
+
+	root_engine = Path("best.engine").resolve()
+	models_dir = Path("models")
+	models_dir.mkdir(parents=True, exist_ok=True)
+	models_engine = (models_dir / "best.engine").resolve()
+
+	if exported_path != root_engine:
+		shutil.copy2(exported_path, root_engine)
+	if exported_path != models_engine:
+		shutil.copy2(exported_path, models_engine)
+
+	print(f"[ENGINE] Exported engine: {exported_path}")
+	print(f"[ENGINE] Copied to root : {root_engine}")
+	print(f"[ENGINE] Copied to dir  : {models_engine}")
+	return root_engine
+
+
 def train_robot_detector(
 	data_yaml: str = DEFAULT_DATA_YAML,
 	base_weights: str = DEFAULT_BASE_MODEL,
@@ -65,10 +106,11 @@ def train_robot_detector(
 	batch: int = DEFAULT_BATCH,
 	device: str = DEFAULT_DEVICE,
 	project: str = "runs/detect",
-	name: str = "fll_robot_yolov8n",
+	name: str = "fll_robot_yolo26x",
+	export_trt: bool = True,
 ) -> Path:
 	"""
-	Loads `yolov8n.pt` and fine-tunes it for `epochs` epochs on the selected device.
+	Loads `yolo26x.pt` and fine-tunes it for `epochs` epochs on the selected device.
 	Returns the path to the trained `best.pt` weights.
 	"""
 	data_path = Path(data_yaml).resolve()
@@ -87,7 +129,7 @@ def train_robot_detector(
 	print(f"[INFO] Loading base model: {base_weights}")
 	model = YOLO(base_weights)
 
-	print(f"[INFO] Starting YOLOv8 fine-tuning for {epochs} epochs on {resolved_device}...")
+	print(f"[INFO] Starting YOLO26x fine-tuning for {epochs} epochs on {resolved_device}...")
 	results = model.train(
 		data=str(data_path),
 		epochs=epochs,
@@ -109,7 +151,7 @@ def train_robot_detector(
 		translate=0.1,
 		fliplr=0.5,
 		flipud=0.2,
-		workers=4 if not resolved_device.startswith("cpu") else 0,
+		workers=8 if not resolved_device.startswith("cpu") else 0,
 		verbose=True,
 	)
 
@@ -132,13 +174,17 @@ def train_robot_detector(
 	print(f"[WEIGHTS] Run weights   : {best_weights.resolve()}")
 	print(f"[WEIGHTS] Copied to root: {root_best}")
 	print(f"[WEIGHTS] Copied to dir : {models_best}")
+
+	if export_trt and resolved_device.startswith("cuda"):
+		export_tensorrt_engine(root_best, imgsz=imgsz, device=resolved_device)
+
 	print("[NEXT STEP] Run live tracking with: python 3_live_tracking.py")
 	return root_best
 
 
 def parse_args():
 	parser = argparse.ArgumentParser(
-		description="Fine-tune YOLOv8n on the single 'robot' class for 50 epochs using GPU (cuda:0)."
+		description="Fine-tune YOLO26x on the single 'robot' class for 50 epochs using GPU (cuda:0)."
 	)
 	parser.add_argument(
 		"--data",
@@ -152,7 +198,7 @@ def parse_args():
 		"-m",
 		type=str,
 		default=DEFAULT_BASE_MODEL,
-		help=f"Base YOLOv8 weights (default: {DEFAULT_BASE_MODEL})",
+		help=f"Base YOLO26x weights (default: {DEFAULT_BASE_MODEL})",
 	)
 	parser.add_argument(
 		"--epochs",
@@ -180,20 +226,40 @@ def parse_args():
 		default=DEFAULT_DEVICE,
 		help=f"Acceleration device: 'auto' (CUDA -> MPS -> CPU), 'cuda:0', 'mps', or 'cpu' (default: {DEFAULT_DEVICE})",
 	)
+	parser.add_argument(
+		"--no-export",
+		action="store_true",
+		help="Skip automatic TensorRT FP16 (.engine) export after training.",
+	)
+	parser.add_argument(
+		"--export-only",
+		type=str,
+		default=None,
+		help="Path to a .pt weights file to export to TensorRT FP16 without training.",
+	)
 	return parser.parse_args()
 
 
 if __name__ == "__main__":
 	args = parse_args()
 	try:
-		train_robot_detector(
-			data_yaml=args.data,
-			base_weights=args.model,
-			epochs=args.epochs,
-			imgsz=args.imgsz,
-			batch=args.batch,
-			device=args.device,
-		)
+		if args.export_only:
+			resolved_device = resolve_training_device(args.device)
+			if not resolved_device.startswith("cuda"):
+				raise RuntimeError(
+					f"TensorRT export requires a CUDA GPU, but resolved device is '{resolved_device}'."
+				)
+			export_tensorrt_engine(Path(args.export_only), imgsz=args.imgsz, device=resolved_device)
+		else:
+			train_robot_detector(
+				data_yaml=args.data,
+				base_weights=args.model,
+				epochs=args.epochs,
+				imgsz=args.imgsz,
+				batch=args.batch,
+				device=args.device,
+				export_trt=not args.no_export,
+			)
 	except Exception as exc:
 		print(f"[ERROR] {exc}", file=sys.stderr)
 		sys.exit(1)

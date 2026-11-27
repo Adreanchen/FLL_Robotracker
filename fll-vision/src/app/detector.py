@@ -23,6 +23,8 @@ from .config import (
 	MIN_AREA_RATIO,
 	MIN_MOTION_PIXELS,
 	TARGET_BRIGHTNESS,
+	YOLO_CONF,
+	YOLO_IMGSZ,
 )
 
 
@@ -140,17 +142,32 @@ class DetectorHybrid:
 
 		self.yolo_model = None
 		self.yolo_device = "cpu"
+		self.yolo_half = False
 		if YOLO is not None and torch is not None:
+			use_cuda = torch.cuda.is_available()
+			self.yolo_device = "cuda:0" if use_cuda else "cpu"
+			self.yolo_half = use_cuda
 			repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-			for cand_path in (
-				os.path.join(repo_root, "best.pt"),
-				os.path.join(repo_root, "models", "best.pt"),
-				os.path.join(repo_root, "fll-vision", "best.pt"),
-			):
+			candidates = []
+			if use_cuda:
+				candidates.extend(
+					(
+						os.path.join(repo_root, "best.engine"),
+						os.path.join(repo_root, "models", "best.engine"),
+						os.path.join(repo_root, "fll-vision", "best.engine"),
+					)
+				)
+			candidates.extend(
+				(
+					os.path.join(repo_root, "best.pt"),
+					os.path.join(repo_root, "models", "best.pt"),
+					os.path.join(repo_root, "fll-vision", "best.pt"),
+				)
+			)
+			for cand_path in candidates:
 				if os.path.isfile(cand_path):
 					try:
-						self.yolo_device = "cuda:0" if torch.cuda.is_available() else "cpu"
-						self.yolo_model = YOLO(cand_path)
+						self.yolo_model = YOLO(cand_path, task="detect")
 						break
 					except Exception:
 						self.yolo_model = None
@@ -446,16 +463,17 @@ class DetectorHybrid:
 				static_mask = cv2.bitwise_not(cv2.dilate(mask_s, self.kernel_open))
 				cv2.accumulateWeighted(blur, self.bg_float, 0.12, mask=static_mask)
 
-		# 3. Primary YOLOv8 detector (detects both moving and stationary LEGO robots while rejecting hands)
+		# 3. Primary YOLO26x detector (detects both moving and stationary LEGO robots while rejecting hands)
 		if self.yolo_model is not None and torch is not None:
 			try:
 				with torch.inference_mode():
 					res = self.yolo_model.predict(
 						source=table_frame,
 						device=self.yolo_device,
-						conf=0.55,
-						iou=0.45,
-						imgsz=640,
+						conf=YOLO_CONF,
+						nms=False,
+						imgsz=YOLO_IMGSZ,
+						half=self.yolo_half,
 						verbose=False,
 					)
 				if res and len(res) > 0 and res[0].boxes is not None and len(res[0].boxes) > 0:

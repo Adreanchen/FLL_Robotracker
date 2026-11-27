@@ -1,6 +1,6 @@
-# FLL Robot Game Livestream & YOLOv8 Vision Tracker
+# FLL Robot Game Livestream & YOLO26x Vision Tracker
 
-A unified real-time computer vision system for FIRST LEGO League (FLL) tables. Combines an automated dual-table OBS/Livestream video wall, high-speed FastAPI vision backend, mobile match control panel, and custom-trained YOLOv8 LEGO robot tracker.
+A unified real-time computer vision system for FIRST LEGO League (FLL) tables. Combines an automated dual-table OBS/Livestream video wall, high-speed FastAPI vision backend, mobile match control panel, and custom-trained YOLO26x LEGO robot tracker.
 
 Supports **Windows**, **Linux**, and **macOS** with automatic hardware acceleration (**NVIDIA CUDA**, **Apple Silicon MPS**, and **CPU fallback**).
 
@@ -12,17 +12,17 @@ The system works across all platforms and automatically selects the fastest avai
 
 ### 1.1 Install PyTorch for Your Hardware
 
-#### NVIDIA GPU (CUDA 12.4 Acceleration) — *Windows & Linux*
-Recommended for fastest training (RTX 30/40 series, GTX, etc.):
+#### NVIDIA GPU (CUDA 13.0 Acceleration / NVIDIA DGX Spark Blackwell GB10) — *Windows & Linux*
+Recommended for fastest training and TensorRT FP16 inference (DGX Spark GB10, RTX 30/40/50 series, etc.):
 
 - **Windows**:
   
   ```powershell
-  py -3.12 -m pip install torch==2.5.1+cu124 torchvision==0.20.1+cu124 --index-url https://download.pytorch.org/whl/cu124
+  py -3.12 -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
   ```
 - **Linux**:
   ```bash
-  python3 -m pip install torch==2.5.1+cu124 torchvision==0.20.1+cu124 --index-url https://download.pytorch.org/whl/cu124
+  python3 -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
   ```
 
 ---
@@ -63,7 +63,7 @@ If you are running an AMD Radeon GPU under Linux with ROCm:
 
 ### 1.2 Install Project Requirements
 
-Install the remaining dependencies (OpenCV, FastAPI, Ultralytics YOLOv8, etc.):
+Install the remaining dependencies (OpenCV, FastAPI, Ultralytics YOLO26x, ONNX export tools, etc.):
 
 - **Windows**:
   ```powershell
@@ -114,17 +114,22 @@ Press `Ctrl+C` in your terminal to stop all processes gracefully.
 
 ---
 
-## 3. Pre-Trained Weights (`best.pt`)
+## 3. Pre-Trained Weights (`best.pt` & `best.engine`)
 
 The repository includes pre-trained weights for the FLL LEGO robot:
 - [`best.pt`](./best.pt) (workspace root)
 - [`models/best.pt`](./models/best.pt)
+- `best.engine` / `models/best.engine` (optional TensorRT FP16 engine on NVIDIA CUDA GPUs, auto-generated during CUDA training or on demand via `python run.py export`)
 
-If you clone this repository, you **do not need to train a model**. `python run.py track` and `python run.py` detect and load `best.pt` automatically.
+If you clone this repository, you **do not need to train a model**. `python run.py track` and `python run.py` detect and load `best.engine` (on CUDA, if present) or `best.pt` automatically. To build a TensorRT FP16 engine from existing `.pt` weights on a CUDA machine:
+
+```bash
+python run.py export
+```
 
 ---
 
-## 4. Custom YOLOv8 Training Workflow (LEGO Robots & Extensible to Any Object)
+## 4. Custom YOLO26x Training Workflow (LEGO Robots & Extensible to Any Object)
 
 > [!TIP]
 > **Primary Purpose**: The core and default design of this project is dedicated to tracking **FIRST LEGO League (FLL) LEGO robots** (Spike Prime, Mindstorms, Robot Inventor, EV3) on competition mats while actively rejecting human hands, referee boards, and shadows. Pre-trained weights for LEGO robots are already included in [`best.pt`](./best.pt).
@@ -152,9 +157,9 @@ If you clone this repository, you **do not need to train a model**. `python run.
 └────────────────┬────────────────┘
                  │
                  ▼
-┌─────────────────────────────────┐
-│ 5. Auto-Generates best.pt       │ Picked up automatically by live tracker & backend
-└─────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│ 5. Auto-Generates best.pt & best.engine  │ Picked up automatically by live tracker & backend
+└──────────────────────────────────────────┘
 ```
 
 ---
@@ -186,7 +191,7 @@ Sampled frames are written to `dataset/raw/`. Adjust `--interval` as needed (e.g
    - **For Any Other Custom Object (e.g., Drone, RC Car, Ball)**:
      - **Do annotate**: Your specific target object in different positions, lighting conditions, and orientations.
      - **Do NOT annotate**: Background clutter, human hands, obstacles, or reflections you want the tracker to ignore.
-3. In Roboflow, click **Generate Version** and export in **YOLOv8** format.
+3. In Roboflow, click **Generate Version** and export in **YOLOv8 / YOLO** format.
 
 ---
 
@@ -228,19 +233,19 @@ Once images and labels are in `dataset/train/` and `dataset/valid/`:
   ```powershell
   python run.py train
   ```
-  *(Or: `python 2_train_model.py --epochs 50 --batch 16 --imgsz 640`)*
+  *(Or: `python 2_train_model.py --epochs 50 --batch 32 --imgsz 1280`)*
 - **Linux / macOS**:
   ```bash
   python3 run.py train
   ```
-  *(Or: `python3 2_train_model.py --epochs 50 --batch 16 --imgsz 640`)*
+  *(Or: `python3 2_train_model.py --epochs 50 --batch 32 --imgsz 1280`)*
 
 The training script automatically chooses the best available hardware:
 1. **NVIDIA CUDA GPU (`cuda:0`)** with FP16 mixed precision.
 2. **Apple Silicon GPU (`mps`)** on macOS M1/M2/M3/M4.
 3. **CPU** fallback on any standard workstation.
 
-When training completes, the best weights are automatically saved to [`best.pt`](./best.pt) and [`models/best.pt`](./models/best.pt).
+When training completes, the best weights are automatically saved to [`best.pt`](./best.pt) and [`models/best.pt`](./models/best.pt). On NVIDIA CUDA GPUs, a TensorRT FP16 engine is also exported to `best.engine` and `models/best.engine` (you can skip this with `--no-export` or export anytime with `python run.py export`).
 
 ---
 
