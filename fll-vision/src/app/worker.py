@@ -16,15 +16,20 @@ from src.tools.video_source import VideoSource, enable_high_res_timer
 
 from .calibration import DEFAULT_TABLE_ROIS, sanitize_table_rois
 from .config import (
+	ANALYSIS_HEIGHT,
+	ANALYSIS_WIDTH,
 	DETECTION_FPS,
 	JPEG_QUALITY,
 	MAX_OUTPUT_HEIGHT,
+	MAX_OUTPUT_WIDTH,
 	PAN_DEADZONE_RATIO,
 	PAN_SPEED,
 	ROBOT_ZOOM_ASPECT,
 	ROBOT_ZOOM_H_MAX,
 	ROBOT_ZOOM_W,
 	STOPPED_HOLD_SEC,
+	STREAM_HEIGHT,
+	STREAM_WIDTH,
 	TARGET_FPS,
 	TARGET_SMOOTH_SPEED,
 	ZOOM_SPEED,
@@ -32,8 +37,8 @@ from .config import (
 from .detector import AutoEnhancer, DetectorHybrid
 from .stream import HEADER_STRUCT, JPEG_SLOT_BYTES
 
-MAX_FRAME_W = 1920
-MAX_FRAME_H = 1080
+MAX_FRAME_W = STREAM_WIDTH
+MAX_FRAME_H = STREAM_HEIGHT
 FRAME_SHM_BYTES = MAX_FRAME_W * MAX_FRAME_H * 3
 OUT_SHM_BYTES = 16 + 2 * JPEG_SLOT_BYTES
 
@@ -51,6 +56,52 @@ def _get_detection_timing(detection_fps: Optional[float], stopped_hold_sec: floa
 		det_interval = 0.0
 		det_hold_sec = stopped_hold_sec
 	return det_interval, det_hold_sec
+
+
+def _compute_analysis_size(
+	table_w: int,
+	table_h: int,
+	frame_w: int,
+	frame_h: int,
+	max_w: int = ANALYSIS_WIDTH,
+	max_h: int = ANALYSIS_HEIGHT,
+) -> tuple[int, int]:
+	"""Compute proportional analysis size within the full-frame ANALYSIS_WIDTH x ANALYSIS_HEIGHT budget."""
+	if max_w > 0 and max_h > 0 and frame_w > 0 and frame_h > 0:
+		scale = min(1.0, max_w / float(frame_w), max_h / float(frame_h))
+	else:
+		scale = 1.0
+	if scale >= 1.0:
+		return table_w, table_h
+	aw = max(4, min(table_w, int(round(table_w * scale))))
+	ah = max(4, min(table_h, int(round(table_h * scale))))
+	return aw, ah
+
+
+def _scale_bbox_from_analysis(
+	bbox,
+	analysis_w: int,
+	analysis_h: int,
+	table_w: int,
+	table_h: int,
+):
+	"""Map a detection bbox (x, y, w, h) from analysis resolution back to table_view coordinates."""
+	if bbox is None:
+		return None
+	bx, by, bw, bh = bbox
+	if analysis_w == table_w and analysis_h == table_h:
+		x = max(0, min(table_w - 1, int(round(bx))))
+		y = max(0, min(table_h - 1, int(round(by))))
+		w = max(1, min(table_w - x, int(round(bw))))
+		h = max(1, min(table_h - y, int(round(bh))))
+		return (x, y, w, h)
+	sx = table_w / float(max(1, analysis_w))
+	sy = table_h / float(max(1, analysis_h))
+	x = max(0, min(table_w - 1, int(round(bx * sx))))
+	y = max(0, min(table_h - 1, int(round(by * sy))))
+	w = max(1, min(table_w - x, int(round(bw * sx))))
+	h = max(1, min(table_h - y, int(round(bh * sy))))
+	return (x, y, w, h)
 
 
 def _is_parent_alive(parent_pid: int) -> bool:
@@ -118,6 +169,9 @@ def _render_views(
 
 	target_h = min(t_h, MAX_OUTPUT_HEIGHT)
 	target_w = max(64, int(round(target_h * (win_w / float(max(1, win_h))))))
+	if target_w > MAX_OUTPUT_WIDTH:
+		target_w = MAX_OUTPUT_WIDTH
+		target_h = min(MAX_OUTPUT_HEIGHT, max(64, int(round(target_w * (win_h / float(max(1, win_w)))))))
 
 	if cropped.shape[1] != target_w or cropped.shape[0] != target_h:
 		wall_img = cv2.resize(cropped, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
@@ -212,6 +266,7 @@ def side_worker_process(
 		last_seq = -1
 		active_roi = None
 		active_reset_seq = None
+		active_analysis_size = None
 		logged_error = False
 
 		while shared_det["running"]:
@@ -224,14 +279,26 @@ def side_worker_process(
 					time.sleep(0.005)
 					continue
 
-				if active_roi != roi or active_reset_seq != reset_seq:
-					is_reset_only = active_roi == roi and active_reset_seq is not None
+				table_slice = slice_table(fw, fh, roi)
+				t_h, t_w = table_slice.shape[:2]
+				aw, ah = _compute_analysis_size(t_w, t_h, fw, fh)
+
+				if active_roi is None:
 					active_roi = roi
 					active_reset_seq = reset_seq
-					if not is_reset_only:
-						detector = DetectorHybrid()
-					else:
-						detector.reset()
+					active_analysis_size = (aw, ah)
+				elif active_roi != roi:
+					active_roi = roi
+					active_reset_seq = reset_seq
+					active_analysis_size = (aw, ah)
+					detector = DetectorHybrid()
+					with state_lock:
+						shared_det["bbox"] = None
+						shared_det["last_seen"] = 0.0
+				elif active_reset_seq != reset_seq or active_analysis_size != (aw, ah):
+					active_reset_seq = reset_seq
+					active_analysis_size = (aw, ah)
+					detector.reset()
 					with state_lock:
 						shared_det["bbox"] = None
 						shared_det["last_seen"] = 0.0
@@ -241,8 +308,12 @@ def side_worker_process(
 					continue
 
 				last_seq = seq
-				table_copy = slice_table(fw, fh, roi).copy()
-				bbox = detector.detect(table_copy)
+				if (aw, ah) != (t_w, t_h):
+					analysis_frame = cv2.resize(table_slice, (aw, ah), interpolation=cv2.INTER_AREA)
+				else:
+					analysis_frame = table_slice.copy()
+				det_bbox = detector.detect(analysis_frame)
+				bbox = _scale_bbox_from_analysis(det_bbox, aw, ah, t_w, t_h)
 
 				now = time.perf_counter()
 				with state_lock:

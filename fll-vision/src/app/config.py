@@ -12,11 +12,16 @@ elif os.path.exists("match.mp4"):
 else:
 	VIDEO_SOURCE = 1
 
-# Frame rates & encoding
+# Frame rates, resolutions & encoding
 TARGET_FPS = 60
 DETECTION_FPS = 15           # Frames per second to analyze per table (15 FPS default; <= 0 or None analyzes every new frame)
 JPEG_QUALITY = 78            # Clean MJPEG encoding with low latency
-MAX_OUTPUT_HEIGHT = 720      # Cap output height without upscaling smaller table crops
+STREAM_WIDTH = 1920          # Camera capture and stream/videowall output width
+STREAM_HEIGHT = 1080         # Camera capture and stream/videowall output height
+MAX_OUTPUT_WIDTH = STREAM_WIDTH    # Cap output width without upscaling smaller table crops
+MAX_OUTPUT_HEIGHT = STREAM_HEIGHT  # Cap output height without upscaling smaller table crops
+ANALYSIS_WIDTH = 1280        # Backend frame analysis width budget
+ANALYSIS_HEIGHT = 720        # Backend frame analysis height budget
 
 # Portrait downscaled detection grid matching FLL table aspect ratio (~1 : 1.8)
 DETECTION_WIDTH = 180

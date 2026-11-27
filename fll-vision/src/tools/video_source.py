@@ -4,7 +4,7 @@ import threading
 import time
 import cv2
 
-from src.app.config import TARGET_FPS
+from src.app.config import STREAM_HEIGHT, STREAM_WIDTH, TARGET_FPS
 
 
 def enable_high_res_timer():
@@ -22,8 +22,8 @@ def _try_open_camera(index: int):
 		if cap.isOpened():
 			cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 			cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-			cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
-			cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+			cap.set(cv2.CAP_PROP_FRAME_WIDTH, STREAM_WIDTH)
+			cap.set(cv2.CAP_PROP_FRAME_HEIGHT, STREAM_HEIGHT)
 			cap.set(cv2.CAP_PROP_FPS, TARGET_FPS)
 			try:
 				cap.set(cv2.CAP_PROP_AUTO_WB, 1)
@@ -39,8 +39,8 @@ def _try_open_camera(index: int):
 	cap = cv2.VideoCapture(index)
 	if cap.isOpened():
 		cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-		cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
-		cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+		cap.set(cv2.CAP_PROP_FRAME_WIDTH, STREAM_WIDTH)
+		cap.set(cv2.CAP_PROP_FRAME_HEIGHT, STREAM_HEIGHT)
 		cap.set(cv2.CAP_PROP_FPS, TARGET_FPS)
 		ret, frame = cap.read()
 		if ret and frame is not None:
