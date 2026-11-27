@@ -1,0 +1,52 @@
+services:
+  fll-tracker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PYTORCH_BASE_IMAGE: ${PYTORCH_BASE_IMAGE:-nvcr.io/nvidia/pytorch:25.11-py3}
+    image: fll-yolo26x-spark:latest
+    container_name: fll-yolo26x
+    restart: unless-stopped
+
+    # Required on NVIDIA DGX Spark (GB10 unified memory + /dev/shm for SharedMemory & DataLoader)
+    ipc: host
+    ulimits:
+      memlock: -1
+      stack: 67108864
+
+    # NVIDIA Blackwell GB10 GPU access (NVIDIA Container Toolkit)
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"  # Video Wall / OBS Display
+      - "${BACKEND_PORT:-8002}:8002"   # Match Control Panel, REST API, WebSocket & MJPEG
+
+    environment:
+      # Camera index (0, 1), V4L2 device (/dev/video0), RTSP URL, or video path (e.g. videos/match.mp4)
+      VIDEO_SOURCE: ${VIDEO_SOURCE:-0}
+      LEFT_GPU: ${LEFT_GPU:-0}
+      RIGHT_GPU: ${RIGHT_GPU:-0}
+      SERVE_STATIC_FRONTEND: "1"
+      TZ: ${TZ:-Europe/Vienna}
+
+    # Uncomment to pass USB webcam(s) into the container on DGX Spark:
+    # group_add:
+    #   - video
+    # devices:
+    #   - /dev/video0:/dev/video0
+    #   - /dev/video1:/dev/video1
+
+    volumes:
+      - ./models:/app/models
+      - ./videos:/app/videos
+      - ./dataset:/app/dataset
+      - ./runs:/app/runs
+      - ./teams.txt:/app/teams.txt
+      - ./fll-vision/match_state.json:/app/fll-vision/match_state.json

@@ -15,8 +15,8 @@ def enable_high_res_timer():
 			pass
 
 
-def _try_open_camera(index: int):
-	if sys.platform.startswith("win"):
+def _try_open_camera(index):
+	if sys.platform.startswith("win") and isinstance(index, int):
 		# Prefer DirectShow + MJPG so USB 2.0 cameras deliver 30-60 FPS instead of 10 FPS YUY2
 		cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
 		if cap.isOpened():
@@ -30,6 +30,19 @@ def _try_open_camera(index: int):
 				cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)
 			except Exception:
 				pass
+			ret, frame = cap.read()
+			if ret and frame is not None:
+				return cap, frame
+			cap.release()
+	elif sys.platform.startswith("linux"):
+		# Prefer V4L2 + MJPG on Linux / DGX Spark for high-FPS 1080p USB capture
+		cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
+		if cap.isOpened():
+			cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+			cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+			cap.set(cv2.CAP_PROP_FRAME_WIDTH, STREAM_WIDTH)
+			cap.set(cv2.CAP_PROP_FRAME_HEIGHT, STREAM_HEIGHT)
+			cap.set(cv2.CAP_PROP_FPS, TARGET_FPS)
 			ret, frame = cap.read()
 			if ret and frame is not None:
 				return cap, frame
@@ -50,6 +63,15 @@ def _try_open_camera(index: int):
 	return None, None
 
 
+def _is_live_stream_source(source) -> bool:
+	if isinstance(source, int):
+		return True
+	if isinstance(source, str):
+		lower = source.lower()
+		return lower.startswith(("/dev/video", "rtsp://", "rtmp://", "http://", "https://"))
+	return False
+
+
 class VideoSource:
 	def __init__(self, source, on_frame=None):
 		enable_high_res_timer()
@@ -65,6 +87,8 @@ class VideoSource:
 				self.cap, first_frame = _try_open_camera(alt)
 				if self.cap is not None:
 					self.source = alt
+		elif isinstance(source, str) and source.startswith("/dev/video"):
+			self.cap, first_frame = _try_open_camera(source)
 		else:
 			cap = cv2.VideoCapture(source)
 			if cap.isOpened():
@@ -93,7 +117,7 @@ class VideoSource:
 		self._thread.start()
 
 	def _capture_loop(self):
-		is_file = isinstance(self.source, str)
+		is_file = not _is_live_stream_source(self.source)
 		frame_interval = 1.0 / TARGET_FPS
 		while self._running:
 			t0 = time.perf_counter()

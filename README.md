@@ -114,6 +114,68 @@ Press `Ctrl+C` in your terminal to stop all processes gracefully.
 
 ---
 
+## 2.1 Run as a Single Docker Container on NVIDIA DGX Spark (GB10 / ARM64)
+
+The repository includes a multi-stage [`Dockerfile`](./Dockerfile) and [`docker-compose.yml`](./docker-compose.yml) tailored for the **NVIDIA DGX Spark** (GB10 Grace Blackwell, `linux/arm64`, CUDA 13, compute capability `sm_121`, and pre-installed TensorRT). Both the React Video Wall (`:3000`, pre-built static bundle) and the FastAPI Vision Backend (`:8002`) run inside **one container**.
+
+### 1. NGC Login (once on the DGX Spark)
+The base image (`nvcr.io/nvidia/pytorch:25.11-py3`) is pulled from NVIDIA NGC. If not already logged in:
+
+```bash
+echo "$NGC_API_KEY" | docker login nvcr.io --username '$oauthtoken' --password-stdin
+```
+
+### 2. Configure & Start with Docker Compose
+
+```bash
+cp .env.example .env
+# Optional: edit .env (e.g. VIDEO_SOURCE=0 for USB webcam or VIDEO_SOURCE=videos/videobombe.mp4)
+docker compose up -d --build
+```
+
+- **Video Wall / OBS Display**: `http://<DGX-SPARK-IP>:3000`
+- **Phone / PC Control Panel**: `http://<DGX-SPARK-IP>:8002`
+
+> [!NOTE]
+> **USB Webcams on DGX Spark**: Check connected cameras with `ls -l /dev/video*`, then uncomment the `devices:` and `group_add:` block in [`docker-compose.yml`](./docker-compose.yml) before running `docker compose up -d`.
+
+### 3. Direct `docker run` Alternative (without Compose)
+
+```bash
+docker build -t fll-yolo26x-spark:latest .
+
+docker run -d --name fll-yolo26x --restart unless-stopped \
+  --gpus all --ipc=host --ulimit memlock=-1 --ulimit stack=67108864 \
+  -p 3000:3000 -p 8002:8002 \
+  -e VIDEO_SOURCE=0 \
+  --device /dev/video0:/dev/video0 --group-add video \
+  -v "$PWD/models:/app/models" \
+  -v "$PWD/videos:/app/videos" \
+  -v "$PWD/dataset:/app/dataset" \
+  -v "$PWD/runs:/app/runs" \
+  -v "$PWD/teams.txt:/app/teams.txt" \
+  -v "$PWD/fll-vision/match_state.json:/app/fll-vision/match_state.json" \
+  fll-yolo26x-spark:latest
+```
+
+### 4. Build Native GB10 TensorRT FP16 Engine & Train in Docker
+
+TensorRT `.engine` files are hardware-specific. Generate an optimized FP16 engine directly on the DGX Spark GB10 GPU (persisted to `./models/best.engine` and auto-loaded on next restart):
+
+```bash
+docker compose run --rm fll-tracker export
+docker compose restart fll-tracker
+```
+
+Training & frame extraction also run directly in the same container:
+
+```bash
+docker compose run --rm fll-tracker extract --video-dir videos --auto-label
+docker compose run --rm fll-tracker train --epochs 50 --batch 32 --imgsz 1280
+```
+
+---
+
 ## 3. Pre-Trained Weights (`best.pt` & `best.engine`)
 
 The repository includes pre-trained weights for the FLL LEGO robot:

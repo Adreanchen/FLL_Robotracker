@@ -1,16 +1,31 @@
 import os
 
+_VISION_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_WORKSPACE_ROOT = os.path.abspath(os.path.join(_VISION_DIR, ".."))
+
 LEFT_GPU = int(os.environ.get("LEFT_GPU", 0))
 RIGHT_GPU = int(os.environ.get("RIGHT_GPU", 0))
 
-# Can be an integer (camera index 0 or 1) or a string (e.g. "match.mp4")
-raw_video_source = os.environ.get("VIDEO_SOURCE")
-if raw_video_source is not None:
-	VIDEO_SOURCE = int(raw_video_source) if raw_video_source.isdigit() else raw_video_source
-elif os.path.exists("match.mp4"):
-	VIDEO_SOURCE = "match.mp4"
-else:
-	VIDEO_SOURCE = 1
+
+def _resolve_video_source():
+	raw = os.environ.get("VIDEO_SOURCE")
+	if raw is not None:
+		raw = raw.strip()
+		if raw.isdigit():
+			return int(raw)
+		if not os.path.exists(raw):
+			ws_cand = os.path.join(_WORKSPACE_ROOT, raw)
+			if os.path.exists(ws_cand):
+				return ws_cand
+		return raw
+	for cand in ("match.mp4", os.path.join(_WORKSPACE_ROOT, "match.mp4")):
+		if os.path.exists(cand):
+			return cand
+	return 1
+
+
+# Can be an integer (camera index 0 or 1), a V4L2 device (/dev/video0), an RTSP URL, or a file path
+VIDEO_SOURCE = _resolve_video_source()
 
 # Frame rates, resolutions & encoding
 TARGET_FPS = 60

@@ -1,6 +1,6 @@
 import ctypes
 import math
-from multiprocessing import Process
+import multiprocessing
 from multiprocessing.shared_memory import SharedMemory
 import os
 import struct
@@ -632,7 +632,8 @@ class VisionPipeline:
 		self.right_control_broadcaster.attach_shared_memory(self._right_ctrl_out_shm)
 
 		parent_pid = os.getpid()
-		p_left = Process(
+		mp_ctx = multiprocessing.get_context("spawn")
+		p_left = mp_ctx.Process(
 			target=side_worker_process,
 			args=(
 				"left",
@@ -645,7 +646,7 @@ class VisionPipeline:
 			),
 			daemon=True,
 		)
-		p_right = Process(
+		p_right = mp_ctx.Process(
 			target=side_worker_process,
 			args=(
 				"right",
