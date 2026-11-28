@@ -70,8 +70,9 @@ class OnnxYoloDetector:
 			self.input_dtype = np.float16 if "float16" in str(inp.type).lower() else np.float32
 		else:
 			self.net = cv2.dnn.readNetFromONNX(model_path)
-			self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
-			self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+			if int(cv2.__version__.split(".", 1)[0]) < 5:
+				self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+				self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
 
 	def _letterbox(self, image: np.ndarray):
 		ih, iw = image.shape[:2]

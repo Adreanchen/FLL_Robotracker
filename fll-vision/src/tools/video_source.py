@@ -1,5 +1,6 @@
 import ctypes
 import glob
+import math
 import os
 import sys
 import threading
@@ -182,6 +183,17 @@ def _is_live_stream_source(source) -> bool:
 	return False
 
 
+def _resolve_file_fps(cap) -> float:
+	"""Reads the native playback FPS of a video file, falling back cleanly to 30.0 FPS."""
+	try:
+		fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+	except Exception:
+		fps = 0.0
+	if not math.isfinite(fps) or fps < 1.0 or fps > 120.0:
+		return 30.0
+	return fps
+
+
 class VideoSource:
 	def __init__(self, source, on_frame=None, allow_fallback: bool = True):
 		enable_high_res_timer()
@@ -212,6 +224,8 @@ class VideoSource:
 		if self.cap is None or first_frame is None:
 			raise RuntimeError(f"Source Error: {source}")
 
+		self.is_file = not _is_live_stream_source(self.source)
+		self.fps = _resolve_file_fps(self.cap) if self.is_file else float(TARGET_FPS)
 		self.resolution = (int(first_frame.shape[1]), int(first_frame.shape[0]))
 		self._latest_frame = first_frame
 		self._frame_id = 1
@@ -228,10 +242,19 @@ class VideoSource:
 		self._thread.start()
 
 	def _capture_loop(self):
-		is_file = not _is_live_stream_source(self.source)
-		frame_interval = 1.0 / TARGET_FPS
+		is_file = self.is_file
+		frame_interval = 1.0 / max(1.0, self.fps)
+		next_frame_t = time.perf_counter() + frame_interval
 		while self._running:
-			t0 = time.perf_counter()
+			if is_file:
+				now = time.perf_counter()
+				wait_s = next_frame_t - now
+				if wait_s > 0.0:
+					time.sleep(wait_s)
+				elif wait_s < -0.25:
+					next_frame_t = time.perf_counter()
+				next_frame_t += frame_interval
+
 			try:
 				ret, frame = self.cap.read()
 			except Exception:
@@ -242,6 +265,7 @@ class VideoSource:
 			if not ret or frame is None:
 				if is_file:
 					self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+					next_frame_t = time.perf_counter()
 					continue
 				time.sleep(0.004)
 				continue
@@ -256,11 +280,6 @@ class VideoSource:
 					self.on_frame(frame, fid)
 				except Exception:
 					pass
-
-			if is_file:
-				elapsed = time.perf_counter() - t0
-				if elapsed < frame_interval:
-					time.sleep(frame_interval - elapsed)
 
 	def read(self):
 		with self._lock:

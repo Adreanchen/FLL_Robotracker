@@ -126,9 +126,17 @@ def run_vision_backend() -> None:
 	from src.app.main import app, pipeline
 
 	port = int(os.environ.get("BACKEND_PORT", "8002"))
+	log_level = os.environ.get("LOG_LEVEL", "warning").strip().lower()
 	setup_logging()
 	try:
-		uvicorn.run(app, host="0.0.0.0", port=port, log_level="info", timeout_graceful_shutdown=2)
+		uvicorn.run(
+			app,
+			host="0.0.0.0",
+			port=port,
+			log_level=log_level,
+			access_log=(log_level in ("debug", "info")),
+			timeout_graceful_shutdown=2,
+		)
 	finally:
 		pipeline.stop()
 
@@ -228,9 +236,9 @@ def run_full_stack(dev_frontend: bool = False, skip_install: bool = False) -> No
 			time.sleep(0.5)
 
 	except KeyboardInterrupt:
-		print("\n[INFO] Stopping FLL Vision and Video Wall...", flush=True)
+		pass
 	except Exception as exc:
-		print(f"\n[INFO] Shutting down ({exc})...", flush=True)
+		print(f"\n[ERROR] Shutting down ({exc})...", flush=True)
 	finally:
 		for p in procs:
 			if p.poll() is None:
@@ -252,7 +260,6 @@ def run_full_stack(dev_frontend: bool = False, skip_install: bool = False) -> No
 						p.wait(timeout=5)
 					except subprocess.TimeoutExpired:
 						p.kill()
-		print("[INFO] All services stopped cleanly.", flush=True)
 
 
 def main() -> None:

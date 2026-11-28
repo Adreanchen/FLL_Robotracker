@@ -11,10 +11,12 @@ if str(VISION_DIR) not in sys.path:
 	sys.path.insert(0, str(VISION_DIR))
 
 from src.app.detector import DetectorHybrid, OnnxYoloDetector
+from src.app.logging import setup_logging
 from src.app.main import app, pipeline, state_manager
 from src.app.security import auth_manager, rate_limiter
 from src.app.sources import list_video_files, resolve_requested_source
 from src.app.tracker import PredictiveCameraTracker
+from src.tools.video_source import VideoSource
 
 
 @pytest.fixture()
@@ -280,3 +282,20 @@ def test_sources_listing_and_switching_api(auth_env, monkeypatch):
 	assert switch_res.status_code == 200
 	assert called["source"] == 1
 	assert switch_res.json()["active"]["label"] == "Camera 1"
+
+
+def test_logging_level_and_native_video_fps():
+	import logging
+
+	logger = setup_logging()
+	assert logger.level == logging.WARNING
+
+	sample_videos = sorted((ROOT_DIR / "videos").glob("raw_*.mp4"))
+	if sample_videos:
+		vs = VideoSource(str(sample_videos[0]))
+		try:
+			assert vs.is_file is True
+			# Recorded videos (~25 FPS) must play at native FPS, not sped up to 60 FPS
+			assert 20.0 <= vs.fps <= 35.0
+		finally:
+			vs.release()
