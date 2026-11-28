@@ -54,7 +54,9 @@ CONTROL_PASSWORD=your-strong-password
 
 ### Tailwind CSS Control Studio (`:8002`)
 - **Dark Broadcast Studio UI** with an instant **Dark / Light theme toggle** and offline-compiled Tailwind CSS (works without internet at tournament venues).
-- Includes Match Timer + 10s Pre-Countdown, Team Assignment & Swap, Auto/Manual Table ROI Calibration, Live Tracker Streams, Raw Camera Recording, Team Roster `.txt` import/editor, and Video Wall Framing switcher.
+- **Live Whole-Camera View & Robot Drive Areas**: Always shows the full uncropped camera/video picture right on the Control Studio with draggable/resizable **Red** and **Blue** drive-area boxes overlaid directly on top.
+- **Hot-Plug Camera & Video Selection**: Automatically detects newly plugged-in USB cameras while running (`Scan Cameras` + 4s auto-scan) and lets you switch live between any connected camera, any recording in `videos/`, or a custom RTSP/file path without restarting.
+- Also includes Match Timer + 10s Pre-Countdown, Team Assignment & Swap, Live Tracker Streams, Raw Camera Recording, Team Roster `.txt` import/editor, and Video Wall Framing switcher.
 
 ### Aspect-Preserving Video Wall Framing (`:3000`)
 - Eliminates idle full-table squishing (`object-fit: fill`) with three live-switchable framing modes controlled from the Control Studio:

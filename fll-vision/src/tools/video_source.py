@@ -1,7 +1,10 @@
 import ctypes
+import glob
+import os
 import sys
 import threading
 import time
+from typing import List, Optional
 import cv2
 
 from src.app.config import STREAM_HEIGHT, STREAM_WIDTH, TARGET_FPS
@@ -63,6 +66,113 @@ def _try_open_camera(index):
 	return None, None
 
 
+def _probe_single_camera(target) -> Optional[tuple[int, int]]:
+	"""Quickly checks if a camera index or /dev/video path produces a valid frame."""
+	cap = None
+	try:
+		if sys.platform.startswith("win") and isinstance(target, int):
+			cap = cv2.VideoCapture(target, cv2.CAP_DSHOW)
+		elif sys.platform.startswith("linux"):
+			cap = cv2.VideoCapture(target, cv2.CAP_V4L2)
+		else:
+			cap = cv2.VideoCapture(target)
+		if not cap or not cap.isOpened():
+			return None
+		ret, frame = cap.read()
+		if ret and frame is not None:
+			return int(frame.shape[1]), int(frame.shape[0])
+	except Exception:
+		pass
+	finally:
+		if cap is not None:
+			try:
+				cap.release()
+			except Exception:
+				pass
+	return None
+
+
+def probe_cameras(active_source=None, active_resolution=None, max_index: int = 5) -> List[dict]:
+	"""
+	Detects connected cameras for hot-plug selection.
+	Skips re-opening `active_source` if it is already open so the live stream is never interrupted.
+	"""
+	cameras: List[dict] = []
+	seen_ids = set()
+
+	active_int = active_source if isinstance(active_source, int) else None
+	active_str = active_source if isinstance(active_source, str) and active_source.startswith("/dev/video") else None
+
+	if active_int is not None:
+		res_str = f"{active_resolution[0]}x{active_resolution[1]}" if active_resolution else None
+		cameras.append(
+			{
+				"id": str(active_int),
+				"index": active_int,
+				"label": f"Camera {active_int}",
+				"resolution": res_str,
+				"active": True,
+			}
+		)
+		seen_ids.add(str(active_int))
+	elif active_str is not None:
+		res_str = f"{active_resolution[0]}x{active_resolution[1]}" if active_resolution else None
+		cameras.append(
+			{
+				"id": active_str,
+				"index": None,
+				"label": active_str,
+				"resolution": res_str,
+				"active": True,
+			}
+		)
+		seen_ids.add(active_str)
+
+	if sys.platform.startswith("linux"):
+		dev_paths = sorted(glob.glob("/dev/video*"))
+		for dev in dev_paths:
+			if dev in seen_ids:
+				continue
+			res = _probe_single_camera(dev)
+			if res is not None:
+				cameras.append(
+					{
+						"id": dev,
+						"index": None,
+						"label": f"Camera ({os.path.basename(dev)})",
+						"resolution": f"{res[0]}x{res[1]}",
+						"active": False,
+					}
+				)
+				seen_ids.add(dev)
+
+	consecutive_misses = 0
+	for idx in range(max_index + 1):
+		if str(idx) in seen_ids:
+			consecutive_misses = 0
+			continue
+		res = _probe_single_camera(idx)
+		if res is not None:
+			consecutive_misses = 0
+			cameras.append(
+				{
+					"id": str(idx),
+					"index": idx,
+					"label": f"Camera {idx}",
+					"resolution": f"{res[0]}x{res[1]}",
+					"active": False,
+				}
+			)
+			seen_ids.add(str(idx))
+		else:
+			consecutive_misses += 1
+			if consecutive_misses >= 2 and idx >= 2:
+				break
+
+	cameras.sort(key=lambda c: (0 if c["active"] else 1, c["id"]))
+	return cameras
+
+
 def _is_live_stream_source(source) -> bool:
 	if isinstance(source, int):
 		return True
@@ -73,7 +183,7 @@ def _is_live_stream_source(source) -> bool:
 
 
 class VideoSource:
-	def __init__(self, source, on_frame=None):
+	def __init__(self, source, on_frame=None, allow_fallback: bool = True):
 		enable_high_res_timer()
 		self.source = source
 		self.on_frame = on_frame
@@ -82,7 +192,7 @@ class VideoSource:
 
 		if isinstance(source, int):
 			self.cap, first_frame = _try_open_camera(source)
-			if self.cap is None:
+			if self.cap is None and allow_fallback:
 				alt = 0 if source != 0 else 1
 				self.cap, first_frame = _try_open_camera(alt)
 				if self.cap is not None:
@@ -102,6 +212,7 @@ class VideoSource:
 		if self.cap is None or first_frame is None:
 			raise RuntimeError(f"Source Error: {source}")
 
+		self.resolution = (int(first_frame.shape[1]), int(first_frame.shape[0]))
 		self._latest_frame = first_frame
 		self._frame_id = 1
 		self._running = True

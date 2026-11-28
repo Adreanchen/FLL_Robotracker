@@ -70,34 +70,37 @@
 	const applyTeamsBtn = document.getElementById("applyTeamsBtn");
 	const unsavedNote = document.getElementById("unsavedNote");
 
+	const sourceStatusBadge = document.getElementById("sourceStatusBadge");
+	const sourceSelect = document.getElementById("sourceSelect");
+	const customSourceInput = document.getElementById("customSourceInput");
+	const scanSourcesBtn = document.getElementById("scanSourcesBtn");
+	const switchSourceBtn = document.getElementById("switchSourceBtn");
+
 	const calibBadge = document.getElementById("calibBadge");
 	const calibCoords = document.getElementById("calibCoords");
 	const framingButtons = Array.from(document.querySelectorAll(".framing-btn"));
 	const calibrateBtn = document.getElementById("calibrateBtn");
-	const editCropBtn = document.getElementById("editCropBtn");
 	const resetCalibBtn = document.getElementById("resetCalibBtn");
-	const toggleSnapshotBtn = document.getElementById("toggleSnapshotBtn");
 	const toggleLiveBtn = document.getElementById("toggleLiveBtn");
+	const resetZoomBtn = document.getElementById("resetZoomBtn");
 
-	const editorBox = document.getElementById("editorBox");
+	const toggleRawFeedModeBtn = document.getElementById("toggleRawFeedModeBtn");
 	const refreshRawBtn = document.getElementById("refreshRawBtn");
 	const cropStage = document.getElementById("cropStage");
 	const rawFrameImg = document.getElementById("rawFrameImg");
+	const rawWaitingBanner = document.getElementById("rawWaitingBanner");
 	const cropBoxLeft = document.getElementById("cropBoxLeft");
 	const cropBoxRight = document.getElementById("cropBoxRight");
 	const tabLeftBtn = document.getElementById("tabLeftBtn");
 	const tabRightBtn = document.getElementById("tabRightBtn");
+	const unsavedAreasNote = document.getElementById("unsavedAreasNote");
 	const numX1 = document.getElementById("numX1");
 	const numY1 = document.getElementById("numY1");
 	const numX2 = document.getElementById("numX2");
 	const numY2 = document.getElementById("numY2");
-	const cancelEditBtn = document.getElementById("cancelEditBtn");
 	const saveEditBtn = document.getElementById("saveEditBtn");
 
-	const snapshotBox = document.getElementById("snapshotBox");
-	const snapshotImg = document.getElementById("snapshotImg");
 	const liveBox = document.getElementById("liveBox");
-	const resetZoomBtn = document.getElementById("resetZoomBtn");
 	const redStreamImg = document.getElementById("redStreamImg");
 	const blueStreamImg = document.getElementById("blueStreamImg");
 
@@ -123,6 +126,7 @@
 	let serverState = null;
 	let timerAnchorMs = performance.now();
 	let hasUnsavedTeams = false;
+	let hasUnsavedAreas = false;
 	let isEditingRoster = false;
 	let resetConfirmUntilMs = 0;
 	let noticeTimer = null;
@@ -131,7 +135,12 @@
 	let timerInterval = null;
 	let pollInterval = null;
 	let rawRecInterval = null;
+	let sourcePollInterval = null;
 	let rawRecInFlight = false;
+	let sourceScanInFlight = false;
+	let rawFeedMode = "live"; // "live" | "frozen"
+	let knownCameraIds = null;
+	let lastSourcesKey = "";
 
 	let draftRois = {
 		left: { x1: 0.0, y1: 0.0, x2: 0.5, y2: 1.0 },
@@ -154,7 +163,7 @@
 		noticeTimer = setTimeout(function () {
 			noticeEl.classList.add("opacity-0", "translate-y-2");
 			noticeEl.classList.remove("opacity-100", "translate-y-0");
-		}, 2400);
+		}, 2600);
 	}
 
 	function setConnectionState(mode) {
@@ -195,6 +204,198 @@
 			right: { x1: Number(r.x1) || 0.5, y1: Number(r.y1) || 0, x2: Number(r.x2) || 1, y2: Number(r.y2) || 1 },
 		};
 	}
+
+	function setUnsavedAreas(flag) {
+		hasUnsavedAreas = Boolean(flag);
+		if (unsavedAreasNote) {
+			unsavedAreasNote.classList.toggle("hidden", !hasUnsavedAreas);
+		}
+	}
+
+	// Whole-camera preview management (live stream or frozen snapshot)
+	function updateRawFeedImage() {
+		if (!isAuthenticated) return;
+		const ts = Date.now();
+		if (rawFeedMode === "live") {
+			rawFrameImg.src = "/video-stream/raw/control?t=" + ts;
+			toggleRawFeedModeBtn.textContent = "Freeze Frame";
+		} else {
+			rawFrameImg.src = "/api/raw-frame?t=" + ts;
+			toggleRawFeedModeBtn.textContent = "Resume Live View";
+		}
+	}
+
+	rawFrameImg.addEventListener("load", function () {
+		if (rawFrameImg.naturalWidth > 0) {
+			rawWaitingBanner.classList.add("hidden");
+			rawFrameImg.classList.remove("hidden");
+		}
+	});
+
+	rawFrameImg.addEventListener("error", function () {
+		if (rawFeedMode === "frozen") {
+			rawWaitingBanner.classList.remove("hidden");
+		}
+	});
+
+	toggleRawFeedModeBtn.addEventListener("click", function () {
+		rawFeedMode = rawFeedMode === "live" ? "frozen" : "live";
+		updateRawFeedImage();
+	});
+
+	refreshRawBtn.addEventListener("click", function () {
+		updateRawFeedImage();
+	});
+
+	// Camera & Video Source Hot-Plug Discovery
+	function renderSourceStatus(active) {
+		if (!active || !sourceStatusBadge) return;
+		const res = Array.isArray(active.resolution) && active.resolution.length === 2
+			? active.resolution[0] + "×" + active.resolution[1]
+			: null;
+		const parts = [active.label || active.id || "Unknown"];
+		if (active.connected) {
+			parts.push(res ? "Live " + res : "Connected");
+		} else {
+			parts.push("Waiting...");
+		}
+		sourceStatusBadge.textContent = parts.join(" · ");
+		sourceStatusBadge.classList.toggle("text-emerald-600", Boolean(active.connected));
+		sourceStatusBadge.classList.toggle("dark:text-emerald-400", Boolean(active.connected));
+	}
+
+	function populateSourcesDropdown(data) {
+		const cameras = Array.isArray(data.cameras) ? data.cameras : [];
+		const videos = Array.isArray(data.videos) ? data.videos : [];
+		const active = data.active || {};
+
+		// Detect newly plugged-in cameras
+		const currentCamIds = cameras.map((c) => c.id);
+		if (knownCameraIds !== null) {
+			const newlyAdded = cameras.filter((c) => !knownCameraIds.includes(c.id));
+			if (newlyAdded.length > 0) {
+				notify("Camera detected: " + newlyAdded.map((c) => c.label).join(", "));
+			}
+		}
+		knownCameraIds = currentCamIds;
+
+		const key = JSON.stringify({ cameras: cameras, videos: videos, activeId: active.id });
+		if (key === lastSourcesKey) {
+			renderSourceStatus(active);
+			return;
+		}
+		lastSourcesKey = key;
+
+		const prevSelection = sourceSelect.value;
+		const keepCustom = prevSelection === CUSTOM_VALUE;
+		sourceSelect.innerHTML = "";
+
+		if (cameras.length > 0) {
+			const camGroup = document.createElement("optgroup");
+			camGroup.label = "Connected Cameras";
+			cameras.forEach(function (cam) {
+				const opt = document.createElement("option");
+				opt.value = cam.id;
+				const suffix = cam.resolution ? " (" + cam.resolution + ")" : "";
+				opt.textContent = cam.label + suffix + (cam.active ? " [Active]" : "");
+				camGroup.appendChild(opt);
+			});
+			sourceSelect.appendChild(camGroup);
+		}
+
+		if (videos.length > 0) {
+			const vidGroup = document.createElement("optgroup");
+			vidGroup.label = "Recorded Videos (videos/)";
+			videos.forEach(function (vid) {
+				const opt = document.createElement("option");
+				opt.value = vid.id;
+				opt.textContent = vid.label + " (" + vid.sizeMb + " MB)";
+				vidGroup.appendChild(opt);
+			});
+			sourceSelect.appendChild(vidGroup);
+		}
+
+		const customOpt = document.createElement("option");
+		customOpt.value = CUSTOM_VALUE;
+		customOpt.textContent = "Custom Path / RTSP Stream...";
+		sourceSelect.appendChild(customOpt);
+
+		const allValues = cameras.map((c) => c.id).concat(videos.map((v) => v.id));
+		if (keepCustom) {
+			sourceSelect.value = CUSTOM_VALUE;
+		} else if (prevSelection && allValues.includes(prevSelection) && prevSelection !== active.id) {
+			sourceSelect.value = prevSelection;
+		} else if (active.id && allValues.includes(active.id)) {
+			sourceSelect.value = active.id;
+		} else if (active.id) {
+			sourceSelect.value = CUSTOM_VALUE;
+			customSourceInput.value = active.id;
+		}
+		customSourceInput.classList.toggle("hidden", sourceSelect.value !== CUSTOM_VALUE);
+		renderSourceStatus(active);
+	}
+
+	async function fetchSources(notifyOnError) {
+		if (!isAuthenticated || sourceScanInFlight) return;
+		sourceScanInFlight = true;
+		try {
+			const res = await fetch("/api/sources", { cache: "no-store", credentials: "same-origin" });
+			if (res.status === 401) return;
+			const data = await res.json().catch(() => null);
+			if (res.ok && data) {
+				populateSourcesDropdown(data);
+			}
+		} catch (err) {
+			if (notifyOnError) notify("Failed to scan sources");
+		} finally {
+			sourceScanInFlight = false;
+		}
+	}
+
+	sourceSelect.addEventListener("change", function () {
+		const isCustom = sourceSelect.value === CUSTOM_VALUE;
+		customSourceInput.classList.toggle("hidden", !isCustom);
+		if (isCustom) customSourceInput.focus();
+	});
+
+	scanSourcesBtn.addEventListener("click", async function () {
+		scanSourcesBtn.disabled = true;
+		await fetchSources(true);
+		scanSourcesBtn.disabled = false;
+		notify("Camera & video list refreshed");
+	});
+
+	switchSourceBtn.addEventListener("click", async function () {
+		const chosen = sourceSelect.value === CUSTOM_VALUE
+			? customSourceInput.value.trim()
+			: sourceSelect.value.trim();
+		if (!chosen) {
+			notify("Select a camera or video source first");
+			return;
+		}
+		switchSourceBtn.disabled = true;
+		switchSourceBtn.textContent = "Switching...";
+		try {
+			const res = await apiPost("/api/sources/select", { source: chosen });
+			if (res && res.active) {
+				renderSourceStatus(res.active);
+			}
+			lastSourcesKey = "";
+			await fetchSources(false);
+			updateRawFeedImage();
+			if (!liveBox.classList.contains("hidden")) {
+				const ts = Date.now();
+				redStreamImg.src = "/video-stream/red-team/control?t=" + ts;
+				blueStreamImg.src = "/video-stream/blue-team/control?t=" + ts;
+			}
+			notify("Switched input to " + ((res && res.active && res.active.label) || chosen));
+		} catch (err) {
+			notify(err.message || "Could not switch source");
+		} finally {
+			switchSourceBtn.disabled = false;
+			switchSourceBtn.textContent = "Switch Source";
+		}
+	});
 
 	function getChosenTeam(selectEl, inputEl) {
 		return selectEl.value === CUSTOM_VALUE ? inputEl.value.trim() : selectEl.value.trim();
@@ -250,10 +451,10 @@
 		calibCoords.textContent =
 			"Left: " + pct(l.x1) + "–" + pct(l.x2) + " x, " + pct(l.y1) + "–" + pct(l.y2) + " y  |  " +
 			"Right: " + pct(r.x1) + "–" + pct(r.x2) + " x, " + pct(r.y1) + "–" + pct(r.y2) + " y";
-	}
-
-	function refreshSnapshotImage() {
-		snapshotImg.src = "/api/calibration-preview?t=" + Date.now();
+		if (!hasUnsavedAreas && !dragSession) {
+			draftRois = cloneRois(calib.rois);
+			renderCropOverlay(true);
+		}
 	}
 
 	function renderCropOverlay(syncInputs) {
@@ -278,22 +479,6 @@
 			numX2.value = (cur.x2 * 100).toFixed(1);
 			numY2.value = (cur.y2 * 100).toFixed(1);
 		}
-	}
-
-	function openManualEditor() {
-		const currentRois = serverState && serverState.calibration ? serverState.calibration.rois : null;
-		draftRois = cloneRois(currentRois);
-		editorBox.classList.remove("hidden");
-		setBtnActiveState(editCropBtn, true);
-		rawFrameImg.src = "/api/raw-frame?t=" + Date.now();
-		renderCropOverlay(true);
-	}
-
-	function closeManualEditor() {
-		editorBox.classList.add("hidden");
-		setBtnActiveState(editCropBtn, false);
-		rawFrameImg.removeAttribute("src");
-		dragSession = null;
 	}
 
 	function setupBoxDragging(boxEl, side) {
@@ -348,6 +533,7 @@
 				if (m.indexOf("n") !== -1) b.y1 = clamp(o.y1 + dy, 0, o.y2 - MIN_H);
 				if (m.indexOf("s") !== -1) b.y2 = clamp(o.y2 + dy, o.y1 + MIN_H, 1);
 			}
+			setUnsavedAreas(true);
 			renderCropOverlay(true);
 		});
 
@@ -376,6 +562,7 @@
 		b.y1 = y1;
 		b.x2 = x2;
 		b.y2 = y2;
+		setUnsavedAreas(true);
 		renderCropOverlay(false);
 	}
 
@@ -745,15 +932,13 @@
 	calibrateBtn.addEventListener("click", async function () {
 		calibrateBtn.disabled = true;
 		try {
+			setUnsavedAreas(false);
 			const snap = await apiPost("/api/calibrate-tables");
-			if (!editorBox.classList.contains("hidden") && snap.calibration) {
+			if (snap.calibration) {
 				draftRois = cloneRois(snap.calibration.rois);
 				renderCropOverlay(true);
 			}
-			if (!snapshotBox.classList.contains("hidden")) {
-				refreshSnapshotImage();
-			}
-			notify("Tables auto-detected and locked");
+			notify("Drive areas auto-detected and locked");
 		} catch (err) {
 			notify(err.message);
 		} finally {
@@ -761,29 +946,12 @@
 		}
 	});
 
-	editCropBtn.addEventListener("click", function () {
-		if (editorBox.classList.contains("hidden")) {
-			openManualEditor();
-		} else {
-			closeManualEditor();
-		}
-	});
-
-	refreshRawBtn.addEventListener("click", function () {
-		rawFrameImg.src = "/api/raw-frame?t=" + Date.now();
-	});
-
-	cancelEditBtn.addEventListener("click", closeManualEditor);
-
 	saveEditBtn.addEventListener("click", async function () {
 		saveEditBtn.disabled = true;
 		try {
+			setUnsavedAreas(false);
 			await apiPost("/api/calibrate-tables/manual", draftRois);
-			closeManualEditor();
-			if (!snapshotBox.classList.contains("hidden")) {
-				refreshSnapshotImage();
-			}
-			notify("Manual table regions saved");
+			notify("Robot drive areas saved");
 		} catch (err) {
 			notify(err.message);
 		} finally {
@@ -793,35 +961,22 @@
 
 	resetCalibBtn.addEventListener("click", async function () {
 		try {
+			setUnsavedAreas(false);
 			const snap = await apiPost("/api/calibrate-tables/reset");
-			if (!editorBox.classList.contains("hidden") && snap.calibration) {
+			if (snap.calibration) {
 				draftRois = cloneRois(snap.calibration.rois);
 				renderCropOverlay(true);
 			}
-			if (!snapshotBox.classList.contains("hidden")) {
-				refreshSnapshotImage();
-			}
-			notify("Reset to 50/50 split");
+			notify("Reset drive areas to 50/50 split");
 		} catch (err) {
 			notify(err.message);
-		}
-	});
-
-	toggleSnapshotBtn.addEventListener("click", function () {
-		const willShow = snapshotBox.classList.contains("hidden");
-		snapshotBox.classList.toggle("hidden", !willShow);
-		toggleSnapshotBtn.textContent = willShow ? "Hide Crop" : "Check Crop";
-		if (willShow) {
-			refreshSnapshotImage();
-		} else {
-			snapshotImg.removeAttribute("src");
 		}
 	});
 
 	toggleLiveBtn.addEventListener("click", function () {
 		const willShow = liveBox.classList.contains("hidden");
 		liveBox.classList.toggle("hidden", !willShow);
-		toggleLiveBtn.textContent = willShow ? "Hide Streams" : "Live Streams";
+		toggleLiveBtn.textContent = willShow ? "Hide Tracker Streams" : "Tracker Streams";
 		if (willShow) {
 			const ts = Date.now();
 			redStreamImg.src = "/video-stream/red-team/control?t=" + ts;
@@ -887,15 +1042,24 @@
 		appShell.classList.remove("hidden");
 		pollState();
 		fetchRawRecStatus();
+		fetchSources(false);
+		updateRawFeedImage();
 		connectWS();
 		if (!timerInterval) timerInterval = setInterval(renderTimer, 100);
 		if (!pollInterval) pollInterval = setInterval(pollState, 2500);
 		if (!rawRecInterval) rawRecInterval = setInterval(fetchRawRecStatus, 1000);
+		if (!sourcePollInterval) {
+			sourcePollInterval = setInterval(function () {
+				if (!document.hidden && isAuthenticated) fetchSources(false);
+			}, 4000);
+		}
 	}
 
 	function lockUI(errorMsg) {
 		isAuthenticated = false;
 		csrfToken = "";
+		knownCameraIds = null;
+		lastSourcesKey = "";
 		if (ws) {
 			try { ws.close(); } catch (_) {}
 			ws = null;
@@ -916,10 +1080,14 @@
 			clearInterval(rawRecInterval);
 			rawRecInterval = null;
 		}
+		if (sourcePollInterval) {
+			clearInterval(sourcePollInterval);
+			sourcePollInterval = null;
+		}
 		redStreamImg.removeAttribute("src");
 		blueStreamImg.removeAttribute("src");
 		rawFrameImg.removeAttribute("src");
-		snapshotImg.removeAttribute("src");
+		rawWaitingBanner.classList.remove("hidden");
 
 		appShell.classList.add("hidden");
 		loginScreen.classList.remove("hidden");
@@ -991,6 +1159,7 @@
 		if (!document.hidden && isAuthenticated) {
 			pollState();
 			fetchRawRecStatus();
+			fetchSources(false);
 			connectWS();
 		}
 	});

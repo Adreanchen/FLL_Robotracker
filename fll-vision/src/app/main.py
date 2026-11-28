@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 from typing import List, Optional
@@ -7,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from src.tools.video_source import probe_cameras
 
 from .calibration import (
 	DEFAULT_TABLE_ROIS,
@@ -30,6 +33,7 @@ from .security import (
 	session_manager,
 	set_session_cookie,
 )
+from .sources import list_video_files, resolve_requested_source
 from .state import WORKSPACE_ROOT, MatchStateManager
 from .stream import FrameBroadcaster, mjpeg_stream
 from .worker import VisionPipeline
@@ -56,6 +60,7 @@ left_broadcaster = FrameBroadcaster()
 right_broadcaster = FrameBroadcaster()
 left_control_broadcaster = FrameBroadcaster(on_viewer_change=lambda d: pipeline.adjust_control_viewers(d))
 right_control_broadcaster = FrameBroadcaster(on_viewer_change=lambda d: pipeline.adjust_control_viewers(d))
+raw_control_broadcaster = FrameBroadcaster(on_viewer_change=lambda d: pipeline.adjust_raw_viewers(d))
 
 pipeline = VisionPipeline(
 	VIDEO_SOURCE,
@@ -65,7 +70,9 @@ pipeline = VisionPipeline(
 	right_broadcaster,
 	left_control_broadcaster,
 	right_control_broadcaster,
+	raw_control_broadcaster=raw_control_broadcaster,
 	initial_rois=state_manager.get_table_rois(),
+	workspace_root=WORKSPACE_ROOT,
 )
 
 raw_recorder = RawVideoRecorder(Path(WORKSPACE_ROOT) / "videos")
@@ -97,6 +104,10 @@ class TimerSettingsRequest(BaseModel):
 
 class VideoWallFramingRequest(BaseModel):
 	mode: str
+
+
+class SourceSelectRequest(BaseModel):
+	source: str
 
 
 class TableBoxModel(BaseModel):
@@ -347,6 +358,43 @@ async def calibration_preview():
 	)
 
 
+@app.get("/api/sources", dependencies=[Depends(require_auth)])
+async def list_sources():
+	active_status = pipeline.get_source_status()
+	active_raw = pipeline.source_path
+	active_res = active_status.get("resolution")
+	cameras, videos = await asyncio.gather(
+		asyncio.to_thread(probe_cameras, active_raw, active_res),
+		asyncio.to_thread(list_video_files, WORKSPACE_ROOT),
+	)
+	return {
+		"active": active_status,
+		"cameras": cameras,
+		"videos": videos,
+	}
+
+
+@app.post("/api/sources/select", dependencies=[Depends(require_auth_csrf)])
+async def select_source(payload: SourceSelectRequest):
+	try:
+		resolved = resolve_requested_source(payload.source, WORKSPACE_ROOT)
+	except ValueError as exc:
+		raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+	if raw_recorder.status().get("recording"):
+		raw_recorder.stop()
+
+	try:
+		active_status = await asyncio.to_thread(pipeline.switch_source, resolved)
+	except RuntimeError as exc:
+		raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+	return {
+		"ok": True,
+		"active": active_status,
+	}
+
+
 @app.get("/video-stream/red-team/control", dependencies=[Depends(require_auth)])
 def left_control():
 	return mjpeg_stream(left_control_broadcaster)
@@ -355,3 +403,8 @@ def left_control():
 @app.get("/video-stream/blue-team/control", dependencies=[Depends(require_auth)])
 def right_control():
 	return mjpeg_stream(right_control_broadcaster)
+
+
+@app.get("/video-stream/raw/control", dependencies=[Depends(require_auth)])
+def raw_control():
+	return mjpeg_stream(raw_control_broadcaster)

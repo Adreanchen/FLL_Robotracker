@@ -11,8 +11,9 @@ if str(VISION_DIR) not in sys.path:
 	sys.path.insert(0, str(VISION_DIR))
 
 from src.app.detector import DetectorHybrid, OnnxYoloDetector
-from src.app.main import app, state_manager
+from src.app.main import app, pipeline, state_manager
 from src.app.security import auth_manager, rate_limiter
+from src.app.sources import list_video_files, resolve_requested_source
 from src.app.tracker import PredictiveCameraTracker
 
 
@@ -232,3 +233,50 @@ def test_static_assets_and_csp_compliance():
 	assert "object-fit: fill" not in vcss
 	assert "object-fit: contain" in vcss
 	assert "object-fit: cover" in vcss
+
+
+def test_sources_listing_and_switching_api(auth_env, monkeypatch):
+	client = TestClient(app)
+
+	# Unauthenticated requests to source endpoints & raw stream must fail with 401
+	assert client.get("/api/sources").status_code == 401
+	assert client.post("/api/sources/select", json={"source": "0"}).status_code == 401
+	assert client.get("/video-stream/raw/control").status_code == 401
+
+	# Check local video discovery & source resolution helpers
+	videos = list_video_files(ROOT_DIR)
+	assert isinstance(videos, list)
+	assert resolve_requested_source("2", ROOT_DIR) == 2
+	assert resolve_requested_source("rtsp://192.168.1.10/stream", ROOT_DIR) == "rtsp://192.168.1.10/stream"
+	with pytest.raises(ValueError):
+		resolve_requested_source("nonexistent_missing_video_123.mp4", ROOT_DIR)
+
+	# Authenticate and test /api/sources + /api/sources/select
+	login_res = client.post("/api/auth/login", json={"password": auth_env})
+	assert login_res.status_code == 200
+	csrf = login_res.json()["csrfToken"]
+
+	monkeypatch.setattr("src.app.main.probe_cameras", lambda *args, **kwargs: [
+		{"id": "0", "index": 0, "label": "Camera 0", "resolution": "1280x720", "active": True},
+		{"id": "1", "index": 1, "label": "Camera 1", "resolution": "1920x1080", "active": False},
+	])
+	sources_res = client.get("/api/sources")
+	assert sources_res.status_code == 200
+	payload = sources_res.json()
+	assert len(payload["cameras"]) == 2
+	assert payload["cameras"][1]["id"] == "1"
+
+	called = {}
+	def fake_switch(new_src):
+		called["source"] = new_src
+		return {"id": str(new_src), "type": "camera", "label": f"Camera {new_src}", "connected": True, "resolution": [1920, 1080], "error": None}
+
+	monkeypatch.setattr(pipeline, "switch_source", fake_switch)
+	switch_res = client.post(
+		"/api/sources/select",
+		json={"source": "1"},
+		headers={"X-CSRF-Token": csrf},
+	)
+	assert switch_res.status_code == 200
+	assert called["source"] == 1
+	assert switch_res.json()["active"]["label"] == "Camera 1"

@@ -76,7 +76,7 @@
 				<nav class="hidden items-center gap-1 md:flex" aria-label="Primary Navigation">
 					<a href="#match-hero" class="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-blue-500/10 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400">Match Timer</a>
 					<a href="#teams-section" class="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-blue-500/10 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400">Teams</a>
-					<a href="#vision-section" class="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-blue-500/10 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400">Vision &amp; Tables</a>
+					<a href="#vision-section" class="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-blue-500/10 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400">Camera &amp; Areas</a>
 					<a href="#roster-section" class="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-blue-500/10 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400">Roster</a>
 				</nav>
 
@@ -176,13 +176,35 @@
 				</div>
 			</section>
 
-			<!-- Section 3: Vision, Table Calibration & Video Wall Framing -->
+			<!-- Section 3: Whole Camera Feed, Source Selection & Playable Drive Areas -->
 			<section id="vision-section" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-md dark:border-slate-800 dark:bg-slate-900/90 lg:p-7" aria-labelledby="vision-heading">
 				<div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-					<h2 id="vision-heading" class="text-base font-bold text-slate-900 dark:text-white">Vision, Table Calibration &amp; Video Wall</h2>
-					<span id="calibBadge" class="rounded-full bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400">Default 50/50</span>
+					<div class="flex items-center gap-2.5">
+						<h2 id="vision-heading" class="text-base font-bold text-slate-900 dark:text-white">Camera Source, Whole View &amp; Robot Drive Areas</h2>
+					</div>
+					<div class="flex items-center gap-2">
+						<span id="sourceStatusBadge" class="rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">Detecting source...</span>
+						<span id="calibBadge" class="rounded-full bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400">Default 50/50</span>
+					</div>
 				</div>
 
+				<!-- Source Selector (Hot-Plug Cameras + Recorded Videos + Custom Stream) -->
+				<div class="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/70">
+					<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+						<label for="sourceSelect" class="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Input Source (Auto-detects newly plugged cameras &amp; videos)</label>
+						<button id="scanSourcesBtn" type="button" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">Scan Cameras</button>
+					</div>
+
+					<div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+						<select id="sourceSelect" class="min-h-[42px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+							<option value="">Loading sources...</option>
+						</select>
+						<input id="customSourceInput" type="text" class="hidden min-h-[42px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" placeholder="e.g. videos/match.mp4 or rtsp://..." />
+						<button id="switchSourceBtn" type="button" class="inline-flex min-h-[42px] items-center justify-center rounded-xl bg-blue-600 px-5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-500 disabled:opacity-50">Switch Source</button>
+					</div>
+				</div>
+
+				<!-- Video Wall Framing & Area Coordinates -->
 				<div class="mb-4 flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/70 sm:flex-row sm:items-center sm:justify-between">
 					<div id="calibCoords" class="font-mono text-xs font-semibold text-slate-700 dark:text-slate-300">
 						Left: 0%–50% x, 0%–100% y | Right: 50%–100% x, 0%–100% y
@@ -196,34 +218,24 @@
 					</div>
 				</div>
 
-				<div class="flex flex-wrap gap-2">
-					<button id="calibrateBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-500 disabled:opacity-50">Auto-Detect Tables</button>
-					<button id="editCropBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Edit Manually</button>
-					<button id="toggleLiveBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Live Streams</button>
-					<button id="toggleSnapshotBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Check Crop</button>
-					<button id="resetCalibBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Reset 50/50</button>
-					<button id="rawRecordBtn" type="button" aria-pressed="false" class="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400 dark:hover:bg-red-950/70">
-						<span id="rawRecordDot" class="h-2 w-2 rounded-full bg-red-500"></span>
-						<span id="rawRecordLabel">Record Raw Video</span>
-					</button>
-				</div>
-
-				<div id="rawRecordStatus" class="mt-2.5 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-400" role="status" aria-live="polite">
-					Raw capture idle (00:00)
-				</div>
-
-				<!-- Interactive Manual Crop Editor -->
-				<div id="editorBox" class="mt-4 hidden border-t border-slate-200 pt-4 dark:border-slate-800">
-					<div class="mb-2.5 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-						<span>Drag boxes or handles to align each table mat border.</span>
-						<button id="refreshRawBtn" type="button" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Refresh Frame</button>
+				<!-- Always-Visible Whole Camera Feed with Direct Red & Blue Drive Area Boxes -->
+				<div id="editorBox" class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+					<div class="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+						<span><strong class="text-slate-800 dark:text-slate-200">Whole Camera View:</strong> Drag or resize the <span class="font-bold text-red-500">RED</span> and <span class="font-bold text-sky-400">BLUE</span> boxes to mark the two robot driving areas.</span>
+						<div class="flex items-center gap-2">
+							<button id="toggleRawFeedModeBtn" type="button" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">Freeze Frame</button>
+							<button id="refreshRawBtn" type="button" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">Refresh</button>
+						</div>
 					</div>
 
-					<div id="cropStage" class="relative w-full touch-none select-none overflow-hidden rounded-xl border border-slate-300 bg-slate-950 dark:border-slate-700">
-						<img id="rawFrameImg" alt="Raw Camera Frame" class="pointer-events-none block h-auto w-full" />
+					<div id="cropStage" class="relative min-h-[220px] w-full touch-none select-none overflow-hidden rounded-xl border border-slate-300 bg-slate-950 dark:border-slate-700">
+						<img id="rawFrameImg" alt="Whole Camera Feed" class="pointer-events-none block h-auto w-full" />
+						<div id="rawWaitingBanner" class="flex min-h-[220px] items-center justify-center px-4 text-center text-xs font-semibold text-slate-400">
+							Waiting for camera or video frames... Select a camera or video source above.
+						</div>
 
 						<div id="cropBoxLeft" class="crop-box crop-box--left crop-box--selected absolute cursor-move touch-none border-2 border-red-500 bg-red-500/15" data-side="left">
-							<span class="pointer-events-none absolute left-1.5 top-1.5 rounded bg-red-600/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white">RED</span>
+							<span class="pointer-events-none absolute left-1.5 top-1.5 rounded bg-red-600/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white">RED DRIVE AREA</span>
 							<div class="crop-handle" data-dir="nw"></div>
 							<div class="crop-handle" data-dir="n"></div>
 							<div class="crop-handle" data-dir="ne"></div>
@@ -235,7 +247,7 @@
 						</div>
 
 						<div id="cropBoxRight" class="crop-box crop-box--right absolute cursor-move touch-none border-2 border-sky-400 bg-sky-400/15" data-side="right">
-							<span class="pointer-events-none absolute left-1.5 top-1.5 rounded bg-sky-600/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white">BLUE</span>
+							<span class="pointer-events-none absolute left-1.5 top-1.5 rounded bg-sky-600/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white">BLUE DRIVE AREA</span>
 							<div class="crop-handle" data-dir="nw"></div>
 							<div class="crop-handle" data-dir="n"></div>
 							<div class="crop-handle" data-dir="ne"></div>
@@ -247,49 +259,57 @@
 						</div>
 					</div>
 
-					<div class="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/70">
-						<div class="mb-2.5 flex gap-2">
-							<button id="tabLeftBtn" type="button" class="rounded-lg border px-3 py-1 text-xs font-semibold">Red Table (%)</button>
-							<button id="tabRightBtn" type="button" class="rounded-lg border px-3 py-1 text-xs font-semibold">Blue Table (%)</button>
+					<div class="mt-3 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex gap-2">
+								<button id="tabLeftBtn" type="button" class="rounded-lg border px-3 py-1 text-xs font-semibold">Red Area (%)</button>
+								<button id="tabRightBtn" type="button" class="rounded-lg border px-3 py-1 text-xs font-semibold">Blue Area (%)</button>
+							</div>
+							<span id="unsavedAreasNote" class="hidden text-xs font-semibold text-amber-600 dark:text-amber-400">Unsaved area changes — click Save Drive Areas</span>
 						</div>
+
 						<div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
 							<div class="flex flex-col gap-1">
 								<label for="numX1" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Left %</label>
-								<input id="numX1" type="number" min="0" max="96" step="0.5" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-900" />
+								<input id="numX1" type="number" min="0" max="96" step="0.5" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-950" />
 							</div>
 							<div class="flex flex-col gap-1">
 								<label for="numY1" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Top %</label>
-								<input id="numY1" type="number" min="0" max="96" step="0.5" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-900" />
+								<input id="numY1" type="number" min="0" max="96" step="0.5" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-950" />
 							</div>
 							<div class="flex flex-col gap-1">
 								<label for="numX2" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Right %</label>
-								<input id="numX2" type="number" min="4" max="100" step="0.5" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-900" />
+								<input id="numX2" type="number" min="4" max="100" step="0.5" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-950" />
 							</div>
 							<div class="flex flex-col gap-1">
 								<label for="numY2" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Bottom %</label>
-								<input id="numY2" type="number" min="4" max="100" step="0.5" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-900" />
+								<input id="numY2" type="number" min="4" max="100" step="0.5" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-950" />
 							</div>
 						</div>
 					</div>
-
-					<div class="mt-3 flex justify-end gap-2">
-						<button id="cancelEditBtn" type="button" class="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Cancel</button>
-						<button id="saveEditBtn" type="button" class="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500">Save Table Regions</button>
-					</div>
 				</div>
 
-				<!-- Static Crop Preview -->
-				<div id="snapshotBox" class="mt-4 hidden border-t border-slate-200 pt-4 dark:border-slate-800">
-					<div class="overflow-hidden rounded-xl border border-slate-200 bg-slate-950 dark:border-slate-800">
-						<img id="snapshotImg" alt="Detected Red and Blue Table Regions" class="block h-auto w-full" />
-					</div>
+				<!-- Action Toolbar -->
+				<div class="mt-4 flex flex-wrap gap-2">
+					<button id="saveEditBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-500 disabled:opacity-50">Save Drive Areas</button>
+					<button id="calibrateBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Auto-Detect Areas</button>
+					<button id="resetCalibBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Reset 50/50</button>
+					<button id="toggleLiveBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Tracker Streams</button>
+					<button id="resetZoomBtn" type="button" class="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Reset Zoom</button>
+					<button id="rawRecordBtn" type="button" aria-pressed="false" class="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400 dark:hover:bg-red-950/70">
+						<span id="rawRecordDot" class="h-2 w-2 rounded-full bg-red-500"></span>
+						<span id="rawRecordLabel">Record Raw Video</span>
+					</button>
 				</div>
 
-				<!-- Control Panel Live Streams (with Robot Tracking & Prediction Overlay) -->
+				<div id="rawRecordStatus" class="mt-2.5 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-400" role="status" aria-live="polite">
+					Raw capture idle (00:00)
+				</div>
+
+				<!-- Control Panel Live Streams (Red & Blue Cropped Areas with Robot Tracking & Prediction Overlay) -->
 				<div id="liveBox" class="mt-4 hidden border-t border-slate-200 pt-4 dark:border-slate-800">
-					<div class="mb-2.5 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-						<span>Live tracker view with green robot box and cyan prediction aim crosshair.</span>
-						<button id="resetZoomBtn" type="button" class="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">Reset Zoom</button>
+					<div class="mb-2.5 text-xs text-slate-500 dark:text-slate-400">
+						Live per-table tracker views with green robot bounding box and cyan prediction aim crosshair.
 					</div>
 					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 						<div class="overflow-hidden rounded-xl border border-slate-300 bg-slate-950 dark:border-slate-700">

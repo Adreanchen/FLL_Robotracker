@@ -13,7 +13,7 @@ import numpy as np
 
 from src.tools.video_source import VideoSource, enable_high_res_timer
 
-from .calibration import DEFAULT_TABLE_ROIS, sanitize_table_rois
+from .calibration import DEFAULT_TABLE_ROIS, encode_raw_frame_jpeg, sanitize_table_rois
 from .config import (
 	ANALYSIS_HEIGHT,
 	ANALYSIS_WIDTH,
@@ -27,6 +27,7 @@ from .config import (
 	TARGET_FPS,
 )
 from .detector import AutoEnhancer, DetectorHybrid
+from .sources import describe_source
 from .stream import HEADER_STRUCT, JPEG_SLOT_BYTES
 from .tracker import CameraState, PredictiveCameraTracker
 
@@ -475,7 +476,9 @@ class VisionPipeline:
 		right_broadcaster,
 		left_control_broadcaster,
 		right_control_broadcaster,
+		raw_control_broadcaster=None,
 		initial_rois=None,
+		workspace_root: Optional[str] = None,
 	):
 		self.source_path = source_path
 		self.left_gpu = left_gpu
@@ -484,12 +487,22 @@ class VisionPipeline:
 		self.right_broadcaster = right_broadcaster
 		self.left_control_broadcaster = left_control_broadcaster
 		self.right_control_broadcaster = right_control_broadcaster
+		self.raw_control_broadcaster = raw_control_broadcaster
+		self.workspace_root = workspace_root or os.path.abspath(
+			os.path.join(os.path.dirname(__file__), "..", "..", "..")
+		)
 
 		self._rois = sanitize_table_rois(initial_rois or DEFAULT_TABLE_ROIS)
 		self._lock = threading.Lock()
+		self._source_op_lock = threading.Lock()
 		self._source: Optional[VideoSource] = None
+		self._source_gen = 0
+		self._source_connected = False
+		self._source_error: Optional[str] = None
 		self._running = False
 		self._ctrl_viewers = 0
+		self._raw_viewers = 0
+		self._raw_encode_last_t = 0.0
 		self._reset_seq = 0
 		self._frame_seq = 0
 		self._frame_w = 0
@@ -536,6 +549,18 @@ class VisionPipeline:
 			if self._running:
 				self._write_ctrl(stop_flag=0)
 
+	def adjust_raw_viewers(self, delta: int) -> None:
+		latest = None
+		with self._lock:
+			prev = self._raw_viewers
+			self._raw_viewers = max(0, self._raw_viewers + delta)
+			if delta > 0 and prev == 0 and self._latest_frame is not None:
+				latest = self._latest_frame.copy()
+		if latest is not None and self.raw_control_broadcaster is not None:
+			jpeg_bytes = encode_raw_frame_jpeg(latest, max_width=960)
+			if jpeg_bytes:
+				self.raw_control_broadcaster.update_jpeg(jpeg_bytes)
+
 	def reset_tracking(self) -> None:
 		with self._lock:
 			self._reset_seq += 1
@@ -557,6 +582,58 @@ class VisionPipeline:
 		with self._lock:
 			return self._latest_frame.copy() if self._latest_frame is not None else None
 
+	def get_source_status(self) -> dict:
+		with self._lock:
+			src = self.source_path
+			connected = self._source_connected
+			fw, fh = self._frame_w, self._frame_h
+			err = self._source_error
+		info = describe_source(src, self.workspace_root)
+		info["connected"] = bool(connected)
+		info["resolution"] = [fw, fh] if (fw > 0 and fh > 0) else None
+		info["error"] = err
+		return info
+
+	def switch_source(self, new_source) -> dict:
+		"""Hot-swaps the active camera or video source while the pipeline keeps running."""
+		with self._source_op_lock:
+			with self._lock:
+				self._source_gen += 1
+				old_source = self._source
+				self._source = None
+				self._source_connected = False
+				self._source_error = None
+				self._latest_frame = None
+				self._frame_seq = 0
+				self._reset_seq += 1
+				if self._running:
+					self._write_ctrl(stop_flag=0)
+
+			if old_source is not None:
+				try:
+					old_source.release()
+				except Exception:
+					pass
+
+			with self._lock:
+				self.source_path = new_source
+
+			try:
+				src_obj = VideoSource(new_source, on_frame=self._on_camera_frame, allow_fallback=False)
+			except Exception as exc:
+				with self._lock:
+					self._source_error = str(exc)
+					self._source_connected = False
+				raise RuntimeError(f"Could not open source '{new_source}': {exc}") from exc
+
+			with self._lock:
+				self._source = src_obj
+				self.source_path = src_obj.source
+				self._source_connected = True
+				self._source_error = None
+
+			return self.get_source_status()
+
 	def _on_camera_frame(self, frame: np.ndarray, frame_id: int) -> None:
 		if not self._running or self._frame_array is None:
 			return
@@ -572,13 +649,26 @@ class VisionPipeline:
 			w, h = int(w * scale), int(h * scale)
 			frame = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
 
+		encode_raw = False
 		with self._lock:
 			self._latest_frame = frame
+			self._source_connected = True
+			self._source_error = None
 			self._frame_array[:h, :w, :] = frame
 			self._frame_w = w
 			self._frame_h = h
 			self._frame_seq = frame_id
 			self._write_ctrl(stop_flag=0)
+			if self.raw_control_broadcaster is not None and self._raw_viewers > 0:
+				now = time.perf_counter()
+				if (now - self._raw_encode_last_t) >= 0.065:
+					self._raw_encode_last_t = now
+					encode_raw = True
+
+		if encode_raw and self.raw_control_broadcaster is not None:
+			jpeg_bytes = encode_raw_frame_jpeg(frame, max_width=960)
+			if jpeg_bytes:
+				self.raw_control_broadcaster.update_jpeg(jpeg_bytes)
 
 	def start(self) -> None:
 		if self._running:
@@ -642,25 +732,47 @@ class VisionPipeline:
 		p_right.start()
 		self._processes = [p_left, p_right]
 
-		threading.Thread(target=self._init_source, daemon=True).start()
+		with self._lock:
+			gen = self._source_gen
+		threading.Thread(target=self._init_source, args=(gen,), daemon=True).start()
 
-	def _init_source(self) -> None:
+	def _init_source(self, gen: int) -> None:
 		while self._running:
+			with self._lock:
+				if gen != self._source_gen:
+					return
+				target = self.source_path
 			try:
-				self._source = VideoSource(self.source_path, on_frame=self._on_camera_frame)
+				src_obj = VideoSource(target, on_frame=self._on_camera_frame, allow_fallback=True)
+				with self._lock:
+					if gen != self._source_gen or not self._running:
+						src_obj.release()
+						return
+					self._source = src_obj
+					self.source_path = src_obj.source
+					self._source_connected = True
+					self._source_error = None
 				break
-			except Exception:
+			except Exception as exc:
+				with self._lock:
+					if gen != self._source_gen:
+						return
+					self._source_error = str(exc)
+					self._source_connected = False
 				time.sleep(1.0)
 
 	def stop(self) -> None:
 		self._running = False
 		with self._lock:
+			self._source_gen += 1
 			self._write_ctrl(stop_flag=1)
 
 		self.left_broadcaster.stop()
 		self.right_broadcaster.stop()
 		self.left_control_broadcaster.stop()
 		self.right_control_broadcaster.stop()
+		if self.raw_control_broadcaster is not None:
+			self.raw_control_broadcaster.stop()
 
 		if self._source is not None:
 			try:
