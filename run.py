@@ -1,20 +1,23 @@
 """
-run.py — Single-Command Launcher for FLL Vision & Livestream
-------------------------------------------------------------
-Run the entire project (Vision Backend on :8002 + Video Wall Livestream on :3000)
-with one command:
+run.py — Single-File Launcher for FLL Vision & Livestream
+---------------------------------------------------------
+Run the entire project (auto-bootstrapping lightweight runtime dependencies if missing,
+Video Wall Livestream on :3000, and Secure Control Studio on :8002) with one command:
 
     python run.py
 
-Optional subcommands for YOLO26x training, export & standalone tracking:
+Optional flags & subcommands:
+    python run.py --dev                       # Run Vite dev server instead of pre-built static dist/
+    python run.py --no-install                # Skip automatic pip check/install on startup
     python run.py extract --video match.mp4   # 1. Extract frames to dataset/raw/
-    python run.py train                       # 2. Train YOLO26x for 50 epochs on cuda:0
-    python run.py export                      # 3. Export best.pt to TensorRT FP16 (.engine)
+    python run.py train                       # 2. Train YOLO model (requires requirements-train.txt)
+    python run.py export                      # 3. Export best.pt to ONNX & TensorRT (.engine on CUDA)
     python run.py track                       # 4. Run standalone OpenCV live tracker window
 """
 
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
 from multiprocessing import freeze_support
 import os
 import shutil
@@ -28,7 +31,52 @@ from urllib.parse import urlsplit
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 VISION_DIR = os.path.join(ROOT_DIR, "fll-vision")
 FRONTEND_DIR = os.path.join(ROOT_DIR, "fll-robot-game-livestream")
-FRONTEND_BUILD_DIR = os.path.join(FRONTEND_DIR, "build")
+FRONTEND_DIST_DIR = os.path.join(FRONTEND_DIR, "dist")
+FRONTEND_LEGACY_BUILD_DIR = os.path.join(FRONTEND_DIR, "build")
+REQUIREMENTS_FILE = os.path.join(ROOT_DIR, "requirements.txt")
+
+_RUNTIME_MODULES = (
+	"onnxruntime",
+	"cv2",
+	"numpy",
+	"yaml",
+	"fastapi",
+	"uvicorn",
+	"websockets",
+)
+
+
+def _ensure_env_file() -> None:
+	"""Create .env from .env.example on first run if missing."""
+	env_path = os.path.join(ROOT_DIR, ".env")
+	example_path = os.path.join(ROOT_DIR, ".env.example")
+	if not os.path.isfile(env_path) and os.path.isfile(example_path):
+		try:
+			shutil.copy2(example_path, env_path)
+			print("[SETUP] Created .env from .env.example (edit CONTROL_PASSWORD in .env to customize login).")
+		except Exception as exc:
+			print(f"[WARN] Could not create .env automatically: {exc}")
+
+
+def _ensure_runtime_dependencies(skip_install: bool = False) -> None:
+	"""Auto-install lightweight runtime packages from requirements.txt (~80 MB) if any are missing."""
+	if skip_install or os.environ.get("SKIP_AUTO_INSTALL", "").strip().lower() in ("1", "true", "yes"):
+		return
+	missing = [mod for mod in _RUNTIME_MODULES if importlib.util.find_spec(mod) is None]
+	if not missing:
+		return
+	if not os.path.isfile(REQUIREMENTS_FILE):
+		raise FileNotFoundError(f"Missing runtime dependencies ({', '.join(missing)}) and requirements.txt not found.")
+	print(f"[SETUP] Missing runtime packages ({', '.join(missing)}). Installing lightweight requirements (~80 MB)...")
+	subprocess.run([sys.executable, "-m", "pip", "install", "-r", REQUIREMENTS_FILE], cwd=ROOT_DIR, check=True)
+
+
+def _resolve_frontend_bundle_dir() -> str:
+	if os.path.isfile(os.path.join(FRONTEND_DIST_DIR, "index.html")):
+		return FRONTEND_DIST_DIR
+	if os.path.isfile(os.path.join(FRONTEND_LEGACY_BUILD_DIR, "index.html")):
+		return FRONTEND_LEGACY_BUILD_DIR
+	return FRONTEND_DIST_DIR
 
 
 class _ReuseThreadingHTTPServer(ThreadingHTTPServer):
@@ -87,13 +135,14 @@ def run_vision_backend() -> None:
 
 
 def run_static_frontend() -> None:
-	"""Serves the pre-built React production bundle (used in Docker / production)."""
-	if not os.path.isfile(os.path.join(FRONTEND_BUILD_DIR, "index.html")):
+	"""Serves the pre-built React production bundle (zero Node.js required)."""
+	bundle_dir = _resolve_frontend_bundle_dir()
+	if not os.path.isfile(os.path.join(bundle_dir, "index.html")):
 		raise FileNotFoundError(
-			f"Static frontend build not found at '{FRONTEND_BUILD_DIR}'. Run `npm run build` in '{FRONTEND_DIR}'."
+			f"Static frontend build not found at '{bundle_dir}'. Run `npm run build` in '{FRONTEND_DIR}'."
 		)
 	port = int(os.environ.get("FRONTEND_PORT", "3000"))
-	handler = partial(_SPAStaticHandler, directory=FRONTEND_BUILD_DIR)
+	handler = partial(_SPAStaticHandler, directory=bundle_dir)
 	server = _ReuseThreadingHTTPServer(("0.0.0.0", port), handler)
 
 	def _handle_stop(signum, frame):
@@ -108,31 +157,35 @@ def run_static_frontend() -> None:
 		server.server_close()
 
 
-def run_full_stack() -> None:
-	"""Starts both the FLL Vision Backend (:8002) and React Video Wall (:3000) in one terminal."""
+def run_full_stack(dev_frontend: bool = False, skip_install: bool = False) -> None:
+	"""Bootstraps runtime deps if needed and starts both Vision Backend (:8002) and Video Wall (:3000)."""
+	_ensure_env_file()
+	_ensure_runtime_dependencies(skip_install=skip_install)
+
 	npm_cmd = "npm.cmd" if sys.platform.startswith("win") else "npm"
 	frontend_port = int(os.environ.get("FRONTEND_PORT", "3000"))
 	backend_port = int(os.environ.get("BACKEND_PORT", "8002"))
 
-	frontend_build_index = os.path.join(FRONTEND_BUILD_DIR, "index.html")
-	use_static_frontend = (
-		os.environ.get("SERVE_STATIC_FRONTEND", "").strip().lower() in ("1", "true", "yes")
-		or (os.path.isfile(frontend_build_index) and shutil.which(npm_cmd) is None)
-	)
+	bundle_dir = _resolve_frontend_bundle_dir()
+	has_static_bundle = os.path.isfile(os.path.join(bundle_dir, "index.html"))
+	force_static = os.environ.get("SERVE_STATIC_FRONTEND", "").strip().lower() in ("1", "true", "yes")
+	use_static_frontend = force_static or (has_static_bundle and not dev_frontend)
 
-	# Automatically install frontend node_modules once if running in dev mode
+	# Only install node_modules if explicitly running Vite dev mode
 	if not use_static_frontend:
 		node_modules = os.path.join(FRONTEND_DIR, "node_modules")
 		if os.path.isdir(FRONTEND_DIR) and not os.path.isdir(node_modules):
-			print("[SETUP] Installing frontend packages (first-time setup)...")
+			if shutil.which(npm_cmd) is None:
+				raise RuntimeError("npm is required for --dev mode, or build static dist/ first.")
+			print("[SETUP] Installing lightweight Vite frontend packages...")
 			subprocess.run([npm_cmd, "install"], cwd=FRONTEND_DIR, check=True)
 
 	lan_ip = get_lan_ip()
 	print("=" * 68)
 	print("  FLL ROBOT GAME LIVESTREAM & VISION TRACKER")
 	print("=" * 68)
-	print(f"  Video Wall / OBS Display : http://{lan_ip}:{frontend_port}")
-	print(f"  Phone / PC Control Panel : http://{lan_ip}:{backend_port}")
+	print(f"  Video Wall / OBS Display : http://{lan_ip}:{frontend_port}" + (" (static)" if use_static_frontend else " (dev)"))
+	print(f"  Control Studio (Secure)  : http://{lan_ip}:{backend_port}")
 	print("  Press Ctrl+C (or send SIGTERM) to stop everything.")
 	print("=" * 68, flush=True)
 
@@ -151,7 +204,7 @@ def run_full_stack() -> None:
 		procs.append(vision_proc)
 
 		# 2. Start Frontend Video Wall (Port 3000)
-		if use_static_frontend and os.path.isfile(frontend_build_index):
+		if use_static_frontend and has_static_bundle:
 			frontend_proc = subprocess.Popen(
 				[sys.executable, os.path.abspath(__file__), "--frontend"],
 				cwd=ROOT_DIR,
@@ -162,7 +215,7 @@ def run_full_stack() -> None:
 			env.setdefault("BROWSER", "none")
 			env.setdefault("PORT", str(frontend_port))
 			frontend_proc = subprocess.Popen(
-				[npm_cmd, "start"],
+				[npm_cmd, "run", "dev"],
 				cwd=FRONTEND_DIR,
 				env=env,
 			)
@@ -205,9 +258,14 @@ def run_full_stack() -> None:
 
 def main() -> None:
 	freeze_support()
-	if len(sys.argv) > 1:
-		cmd = sys.argv[1].lower()
-		rest = sys.argv[2:]
+	args = sys.argv[1:]
+	dev_frontend = "--dev" in args
+	skip_install = "--no-install" in args
+	clean_args = [a for a in args if a not in ("--dev", "--no-install")]
+
+	if clean_args:
+		cmd = clean_args[0].lower()
+		rest = clean_args[1:]
 		if cmd == "--backend":
 			run_vision_backend()
 			return
@@ -215,23 +273,28 @@ def main() -> None:
 			run_static_frontend()
 			return
 		elif cmd == "extract":
+			_ensure_runtime_dependencies(skip_install=skip_install)
 			sys.exit(subprocess.call([sys.executable, os.path.join(ROOT_DIR, "1_extract_frames.py"), *rest]))
 		elif cmd == "train":
 			sys.exit(subprocess.call([sys.executable, os.path.join(ROOT_DIR, "2_train_model.py"), *rest]))
 		elif cmd == "export":
-			if rest:
+			default_weights = "best.pt" if os.path.isfile(os.path.join(ROOT_DIR, "best.pt")) else os.path.join("models", "best.pt")
+			if rest and rest[0] == "--onnx":
+				weights = rest[1] if len(rest) > 1 else default_weights
+				target = ["--export-onnx", weights]
+			elif rest:
 				target = ["--export-only", *rest]
 			else:
-				default_weights = "best.pt" if os.path.isfile(os.path.join(ROOT_DIR, "best.pt")) else os.path.join("models", "best.pt")
-				target = ["--export-only", default_weights]
+				target = ["--export-onnx", default_weights]
 			sys.exit(subprocess.call([sys.executable, os.path.join(ROOT_DIR, "2_train_model.py"), *target]))
 		elif cmd == "track":
+			_ensure_runtime_dependencies(skip_install=skip_install)
 			sys.exit(subprocess.call([sys.executable, os.path.join(ROOT_DIR, "3_live_tracking.py"), *rest]))
 		elif cmd in ("-h", "--help", "help"):
 			print(__doc__.strip())
 			return
 
-	run_full_stack()
+	run_full_stack(dev_frontend=dev_frontend, skip_install=skip_install)
 
 
 if __name__ == "__main__":
