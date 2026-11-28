@@ -1,5 +1,4 @@
 import ctypes
-import math
 import multiprocessing
 from multiprocessing.shared_memory import SharedMemory
 import os
@@ -22,20 +21,14 @@ from .config import (
 	JPEG_QUALITY,
 	MAX_OUTPUT_HEIGHT,
 	MAX_OUTPUT_WIDTH,
-	PAN_DEADZONE_RATIO,
-	PAN_SPEED,
-	ROBOT_ZOOM_ASPECT,
-	ROBOT_ZOOM_H_MAX,
-	ROBOT_ZOOM_W,
 	STOPPED_HOLD_SEC,
 	STREAM_HEIGHT,
 	STREAM_WIDTH,
 	TARGET_FPS,
-	TARGET_SMOOTH_SPEED,
-	ZOOM_SPEED,
 )
 from .detector import AutoEnhancer, DetectorHybrid
 from .stream import HEADER_STRUCT, JPEG_SLOT_BYTES
+from .tracker import CameraState, PredictiveCameraTracker
 
 MAX_FRAME_W = STREAM_WIDTH
 MAX_FRAME_H = STREAM_HEIGHT
@@ -142,29 +135,26 @@ def _write_jpeg_slot(shm: SharedMemory, seq: int, jpeg_bytes: bytes) -> int:
 
 def _render_views(
 	table_img: np.ndarray,
-	cam_x: float,
-	cam_y: float,
-	cur_win_w: float,
-	cur_win_h: float,
+	cam_state: CameraState,
 	bbox,
 	need_control_view: bool,
 	enhancer: Optional[AutoEnhancer] = None,
 ):
 	"""
 	Returns (wall_img, ctrl_img):
-	- wall_img: Clean zoomed-in broadcast view for the Video Wall (auto-enhanced, no tracking rectangle).
-	- ctrl_img: Full-table Control Panel monitor view with bright green rectangle on the tracked robot.
+	- wall_img: Clean zoomed-in broadcast view for the Video Wall (auto-enhanced, no tracking overlays).
+	- ctrl_img: Full-table Control Panel monitor view with robot rectangle, prediction aim crosshair & status.
 	"""
 	t_h, t_w = table_img.shape[:2]
 
-	win_w = max(64, min(t_w, int(round(cur_win_w))))
-	win_h = max(64, min(t_h, int(round(cur_win_h))))
+	win_w = max(64, min(t_w, int(round(cam_state.win_w))))
+	win_h = max(64, min(t_h, int(round(cam_state.win_h))))
 
 	if win_w >= t_w - 2 and win_h >= t_h - 2:
 		wx, wy, win_w, win_h = 0, 0, t_w, t_h
 		cropped = table_img
 	else:
-		wx, wy = _get_safe_window(cam_x, cam_y, t_w, t_h, win_w, win_h)
+		wx, wy = _get_safe_window(cam_state.cam_x, cam_state.cam_y, t_w, t_h, win_w, win_h)
 		cropped = table_img[wy : wy + win_h, wx : wx + win_w]
 
 	target_h = min(t_h, MAX_OUTPUT_HEIGHT)
@@ -194,10 +184,11 @@ def _render_views(
 	if enhancer is not None:
 		ctrl_img = enhancer.apply(ctrl_img)
 
+	sx = ctrl_w / float(max(1, t_w))
+	sy = ctrl_h / float(max(1, t_h))
+
 	if bbox is not None:
 		bx, by, bw, bh = bbox
-		sx = ctrl_w / float(max(1, t_w))
-		sy = ctrl_h / float(max(1, t_h))
 		rx1 = max(2, int(round(bx * sx)))
 		ry1 = max(2, int(round(by * sy)))
 		rx2 = min(ctrl_w - 3, int(round((bx + bw) * sx)))
@@ -206,6 +197,23 @@ def _render_views(
 		# High-contrast dark outline + bright green rectangle around the tracked/stopped LEGO robot
 		cv2.rectangle(ctrl_img, (rx1 - 1, ry1 - 1), (rx2 + 1, ry2 + 1), (10, 15, 10), 5)
 		cv2.rectangle(ctrl_img, (rx1, ry1), (rx2, ry2), (0, 240, 75), 3)
+
+	if cam_state.mode in ("tracking", "holding"):
+		px = max(4, min(ctrl_w - 5, int(round(cam_state.pred_x * sx))))
+		py = max(4, min(ctrl_h - 5, int(round(cam_state.pred_y * sy))))
+		marker_color = (255, 210, 0) if cam_state.mode == "tracking" else (0, 185, 255)
+		if bbox is not None:
+			bx, by, bw, bh = bbox
+			rcx = max(4, min(ctrl_w - 5, int(round((bx + bw * 0.5) * sx))))
+			rcy = max(4, min(ctrl_h - 5, int(round((by + bh * 0.5) * sy))))
+			if abs(px - rcx) + abs(py - rcy) >= 6:
+				cv2.arrowedLine(ctrl_img, (rcx, rcy), (px, py), (255, 210, 0), 2, tipLength=0.35)
+		cv2.drawMarker(ctrl_img, (px, py), marker_color, markerType=cv2.MARKER_CROSS, markerSize=14, thickness=2)
+
+		tag = "TRACK + PREDICT" if cam_state.mode == "tracking" else "HOLD LAST POS"
+		tag_bg = (15, 23, 42)
+		cv2.rectangle(ctrl_img, (8, 8), (154, 30), tag_bg, -1)
+		cv2.putText(ctrl_img, tag, (14, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.45, marker_color, 1, cv2.LINE_AA)
 
 	return wall_img, ctrl_img
 
@@ -236,6 +244,7 @@ def side_worker_process(
 	shared_det = {
 		"bbox": None,
 		"last_seen": 0.0,
+		"det_seq": 0,
 		"running": True,
 	}
 
@@ -320,6 +329,7 @@ def side_worker_process(
 					if bbox is not None:
 						shared_det["bbox"] = bbox
 						shared_det["last_seen"] = now
+						shared_det["det_seq"] += 1
 					elif shared_det["bbox"] is not None and (now - shared_det["last_seen"]) > det_hold_sec:
 						shared_det["bbox"] = None
 			except Exception:
@@ -340,20 +350,15 @@ def side_worker_process(
 		frame_interval = 1.0 / TARGET_FPS
 		encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]
 		stream_enhancer = AutoEnhancer()
-
-		cam_x: Optional[float] = None
-		cam_y: Optional[float] = None
-		cur_win_w: Optional[float] = None
-		cur_win_h: Optional[float] = None
-		smooth_tx: Optional[float] = None
-		smooth_ty: Optional[float] = None
-		anchor_tx: Optional[float] = None
-		anchor_ty: Optional[float] = None
+		cam_tracker = PredictiveCameraTracker()
 
 		last_rendered_seq: int = -1
 		last_enhance_seq: int = -1
 		last_ctrl_viewers: int = 0
 		last_bbox = None
+		last_mode = "idle"
+		last_det_seq: int = -1
+		last_reset_seq: int = -1
 		wall_seq: int = 0
 		ctrl_seq: int = 0
 		active_roi = None
@@ -370,7 +375,7 @@ def side_worker_process(
 				if not _is_parent_alive(parent_pid):
 					break
 
-			stop_flag, ctrl_viewers, _, seq, fw, fh, roi = read_ctrl()
+			stop_flag, ctrl_viewers, reset_seq, seq, fw, fh, roi = read_ctrl()
 			if stop_flag != 0:
 				break
 			if seq <= 0 or fw <= 0 or fh <= 0:
@@ -380,12 +385,10 @@ def side_worker_process(
 			table_view = slice_table(fw, fh, roi)
 			t_h, t_w = table_view.shape[:2]
 
-			if cam_x is None or cur_win_w is None or active_roi != roi:
+			if active_roi != roi or reset_seq != last_reset_seq:
 				active_roi = roi
-				cam_x, cam_y = t_w * 0.5, t_h * 0.5
-				smooth_tx, smooth_ty = cam_x, cam_y
-				anchor_tx, anchor_ty = cam_x, cam_y
-				cur_win_w, cur_win_h = float(t_w), float(t_h)
+				last_reset_seq = reset_seq
+				cam_tracker.reset(t_w, t_h)
 				last_rendered_seq = -1
 
 			# Update automatic brightness/contrast/white-balance LUT every 3rd camera frame
@@ -394,66 +397,42 @@ def side_worker_process(
 				stream_enhancer.update_from_sample(table_view)
 
 			with state_lock:
+				det_seq = shared_det["det_seq"]
+				raw_bbox = shared_det["bbox"]
+				last_seen = shared_det["last_seen"]
 				bbox = (
-					shared_det["bbox"]
-					if (shared_det["bbox"] is not None and (t0 - shared_det["last_seen"]) <= det_hold_sec)
+					raw_bbox
+					if (raw_bbox is not None and (t0 - last_seen) <= det_hold_sec)
 					else None
 				)
 
-			if bbox is not None:
-				bx, by, bw, bh = bbox
-				raw_tx = bx + bw * 0.5
-				raw_ty = by + bh * 0.5
+			if det_seq != last_det_seq and raw_bbox is not None:
+				last_det_seq = det_seq
+				bx, by, bw, bh = raw_bbox
+				cam_tracker.observe(bx + bw * 0.5, by + bh * 0.5, t_w, t_h, t0)
 
-				# Spatial deadzone eliminates micro-twitch when robot is stopped or driving straight
-				deadzone_px = max(5.0, min(t_w, t_h) * PAN_DEADZONE_RATIO)
-				if anchor_tx is None or math.hypot(raw_tx - anchor_tx, raw_ty - anchor_ty) > deadzone_px:
-					anchor_tx, anchor_ty = raw_tx, raw_ty
-
-				# Constant-size zoom window prevents contour-size zoom breathing/pumping
-				target_win_w = float(max(64.0, min(float(t_w), t_w * ROBOT_ZOOM_W)))
-				desired_h = min(t_h * ROBOT_ZOOM_H_MAX, target_win_w * ROBOT_ZOOM_ASPECT)
-				target_win_h = float(max(64.0, min(float(t_h), desired_h)))
-			else:
-				anchor_tx = t_w * 0.5
-				anchor_ty = t_h * 0.5
-				target_win_w = float(t_w)
-				target_win_h = float(t_h)
-
-			# Stage 1: Smooth target trajectory at 60 FPS (removes detection-rate stepping)
-			t_alpha = 1.0 - math.exp(-TARGET_SMOOTH_SPEED * dt)
-			smooth_tx += (anchor_tx - smooth_tx) * t_alpha
-			smooth_ty += (anchor_ty - smooth_ty) * t_alpha
-
-			# Stage 2: Fluid-head camera pan & optical zoom
-			pan_alpha = 1.0 - math.exp(-PAN_SPEED * dt)
-			zoom_alpha = 1.0 - math.exp(-ZOOM_SPEED * dt)
-			cam_x += (smooth_tx - cam_x) * pan_alpha
-			cam_y += (smooth_ty - cam_y) * pan_alpha
-			cur_win_w += (target_win_w - cur_win_w) * zoom_alpha
-			cur_win_h += (target_win_h - cur_win_h) * zoom_alpha
-
-			is_animating = (
-				abs(smooth_tx - cam_x) > 0.4
-				or abs(smooth_ty - cam_y) > 0.4
-				or abs(target_win_w - cur_win_w) > 0.6
-				or abs(target_win_h - cur_win_h) > 0.6
-			)
+			cam_state = cam_tracker.step(t_w, t_h, dt, t0)
 
 			need_ctrl = ctrl_viewers > 0
 			ctrl_just_opened = need_ctrl and last_ctrl_viewers == 0
 			bbox_changed = bbox != last_bbox
+			mode_changed = cam_state.mode != last_mode
 			last_ctrl_viewers = ctrl_viewers
 			last_bbox = bbox
+			last_mode = cam_state.mode
 
-			if seq != last_rendered_seq or is_animating or wall_seq == 0 or ctrl_just_opened or bbox_changed:
+			if (
+				seq != last_rendered_seq
+				or cam_state.is_animating
+				or wall_seq == 0
+				or ctrl_just_opened
+				or bbox_changed
+				or mode_changed
+			):
 				last_rendered_seq = seq
 				wall_img, ctrl_img = _render_views(
 					table_view,
-					cam_x,
-					cam_y,
-					cur_win_w,
-					cur_win_h,
+					cam_state,
 					bbox,
 					need_control_view=need_ctrl,
 					enhancer=stream_enhancer,

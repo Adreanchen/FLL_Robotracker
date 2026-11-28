@@ -3,6 +3,31 @@ import os
 _VISION_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _WORKSPACE_ROOT = os.path.abspath(os.path.join(_VISION_DIR, ".."))
 
+
+def _load_dotenv() -> None:
+	"""Load key=value pairs from workspace .env into os.environ without external dependencies."""
+	env_path = os.path.join(_WORKSPACE_ROOT, ".env")
+	if not os.path.isfile(env_path):
+		return
+	try:
+		with open(env_path, "r", encoding="utf-8") as f:
+			for raw_line in f:
+				line = raw_line.strip()
+				if not line or line.startswith("#") or "=" not in line:
+					continue
+				key, val = line.split("=", 1)
+				key = key.strip()
+				val = val.strip()
+				if len(val) >= 2 and ((val[0] == val[-1] == '"') or (val[0] == val[-1] == "'")):
+					val = val[1:-1]
+				if key and key not in os.environ:
+					os.environ[key] = val
+	except Exception:
+		pass
+
+
+_load_dotenv()
+
 LEFT_GPU = int(os.environ.get("LEFT_GPU", 0))
 RIGHT_GPU = int(os.environ.get("RIGHT_GPU", 0))
 
@@ -58,9 +83,14 @@ BORDER_MAX_SKIN_RATIO = 1.0
 CONFIRM_FRAMES = 2           # Consecutive detection ticks to confirm movement
 MAX_STEP_RATIO = 0.45        # Continuity preference radius ratio
 
-# Hold focus briefly when a moving robot pauses, while releasing cleanly when removed
-STOPPED_HOLD_SEC = 1.2       # Grace window to hold lock across brief pauses before unfocusing
-TARGET_SMOOTH_SPEED = 8.0    # Stage-1 60Hz target trajectory smoothing (removes detection-rate stepping)
+# Predictive Kalman tracking, velocity look-ahead & last-position hold
+STOPPED_HOLD_SEC = 1.2       # Brief detection hold before marking state as holding
+LAST_POS_HOLD_SEC = 15.0     # Keep camera zoomed on last known position for 15s when stopped/occluded
+PREDICT_LEAD_SEC = 0.30      # Look-ahead horizon in seconds along robot velocity vector
+PREDICT_MAX_LEAD_RATIO = 0.18  # Max look-ahead offset as fraction of zoom window size
+PREDICT_MIN_SPEED_RATIO = 0.05  # Minimum speed (table-sizes/sec) before applying look-ahead
+VEL_DAMP_RATE = 6.0          # Exponential velocity damping (1/s) when robot stops or disappears
+TARGET_SMOOTH_SPEED = 10.0   # Stage-1 60Hz target trajectory smoothing
 PAN_SPEED = 6.5              # Stage-2 fluid-head camera pan speed
 ZOOM_SPEED = 4.5             # Stage-2 smooth optical zoom speed
 PAN_DEADZONE_RATIO = 0.012   # Ignore sub-1.2% contour micro-wobble
@@ -74,6 +104,6 @@ ROBOT_ZOOM_W = 0.64          # Fraction of table width when zoomed in on active/
 ROBOT_ZOOM_ASPECT = 1.08     # Height/Width ratio of zoomed window (matches Video Wall pane)
 ROBOT_ZOOM_H_MAX = 0.64      # Maximum height fraction when zoomed in
 
-# YOLO26x detector settings (end-to-end NMS-free inference)
-YOLO_IMGSZ = 1280
-YOLO_CONF = 0.55
+# YOLO / ONNX detector settings
+YOLO_IMGSZ = int(os.environ.get("YOLO_IMGSZ", "640"))
+YOLO_CONF = float(os.environ.get("YOLO_CONF", "0.55"))
