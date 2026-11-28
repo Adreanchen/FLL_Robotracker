@@ -15,9 +15,9 @@ COPY fll-vision/src/app/static /workspace/fll-vision/src/app/static
 RUN npm run build:css && npm run build
 
 # ------------------------------------------------------------------------------
-# Stage 2: Slim Python 3.12 + ONNX Runtime + OpenCV Headless + FastAPI
+# Stage 2: Slim Python 3.15 + OpenCV DNN (ONNX) + FastAPI
 # ------------------------------------------------------------------------------
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

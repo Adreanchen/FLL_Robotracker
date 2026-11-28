@@ -2,26 +2,26 @@
 
 A unified real-time computer vision system for FIRST LEGO League (FLL) tables. Combines an automated dual-table OBS/Livestream video wall, high-speed FastAPI vision backend, secure Tailwind CSS Match Control Studio, and a lightweight ONNX-powered LEGO robot tracker with predictive Kalman camera tracking.
 
-Supports **Windows**, **Linux**, and **macOS** with automatic hardware acceleration (**ONNX Runtime**, optional **NVIDIA CUDA / TensorRT**, **Apple MPS**, and **CPU**).
+Supports **Python 3.15.2** across **Windows**, **Linux**, and **macOS** with automatic hardware acceleration (native **OpenCV DNN ONNX** on Python 3.15+, optional **ONNX Runtime** on Python <3.15, **NVIDIA CUDA / TensorRT**, **Apple MPS**, and **CPU**).
 
 ---
 
 ## 1. One-Command Quick Start (`run.py`)
 
-Clone the repo and run a single file — no multi-GB PyTorch/CUDA downloads or `npm install` required:
+Clone the repo and run a single file with **Python 3.15.2** — no multi-GB PyTorch/CUDA downloads or `npm install` required:
 
 - **Windows**:
   ```powershell
-  python run.py
+  py -3.15 run.py
   ```
 - **Linux / macOS**:
   ```bash
-  python3 run.py
+  python3.15 run.py
   ```
 
 On first launch, [`run.py`](./run.py) automatically:
 1. Creates `.env` from [`.env.example`](./.env.example) if missing.
-2. Checks and installs any missing lightweight runtime dependencies from [`requirements.txt`](./requirements.txt) (~80 MB total: ONNX Runtime, OpenCV Headless, FastAPI, Uvicorn, WebSockets).
+2. Checks and installs any missing lightweight runtime dependencies from [`requirements.txt`](./requirements.txt) (~65 MB total: OpenCV Headless with built-in DNN ONNX inference, NumPy, FastAPI, Uvicorn, WebSockets).
 3. Starts both servers concurrently:
    - **Video Wall / OBS Display (Read-Only)**: `http://localhost:3000` (served from the pre-built Vite bundle in [`fll-robot-game-livestream/dist/`](./fll-robot-game-livestream/dist/))
    - **Match Control Studio (Secure)**: `http://<YOUR-LAN-IP>:8002`
@@ -68,7 +68,7 @@ CONTROL_PASSWORD=your-strong-password
 
 ## 4. Docker Deployment
 
-- **Standard Lightweight Image (~350 MB, ONNX Runtime)**:
+- **Standard Lightweight Image (Python 3.15, ~300 MB)**:
   ```bash
   cp .env.example .env
   docker compose up -d --build

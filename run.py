@@ -36,7 +36,6 @@ FRONTEND_LEGACY_BUILD_DIR = os.path.join(FRONTEND_DIR, "build")
 REQUIREMENTS_FILE = os.path.join(ROOT_DIR, "requirements.txt")
 
 _RUNTIME_MODULES = (
-	"onnxruntime",
 	"cv2",
 	"numpy",
 	"yaml",

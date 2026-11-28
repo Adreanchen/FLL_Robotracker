@@ -35,29 +35,43 @@ from .config import (
 
 class OnnxYoloDetector:
 	"""
-	Lightweight ONNX Runtime YOLO object detector requiring zero PyTorch or Ultralytics.
+	Lightweight ONNX YOLO object detector requiring zero PyTorch or Ultralytics.
+	Uses `onnxruntime` when installed, or OpenCV's built-in `cv2.dnn` ONNX engine
+	(allowing zero-extra-dependency ONNX inference on Python 3.15+).
 	Supports both standard YOLOv8/v11 output tensors [1, 4+nc, N] (via OpenCV NMS)
 	and end-to-end NMS-free YOLO26 tensors [1, N, 6].
 	"""
 
 	def __init__(self, model_path: str):
-		if ort is None:
-			raise RuntimeError("onnxruntime is not installed.")
-		available = ort.get_available_providers()
-		preferred = [
-			p
-			for p in ("CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider", "CPUExecutionProvider")
-			if p in available
-		] or ["CPUExecutionProvider"]
-		opts = ort.SessionOptions()
-		opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-		self.session = ort.InferenceSession(model_path, sess_options=opts, providers=preferred)
-		inp = self.session.get_inputs()[0]
-		self.input_name = inp.name
-		shape = inp.shape
-		self.imgsz_h = int(shape[2]) if len(shape) >= 4 and isinstance(shape[2], int) and shape[2] > 0 else YOLO_IMGSZ
-		self.imgsz_w = int(shape[3]) if len(shape) >= 4 and isinstance(shape[3], int) and shape[3] > 0 else YOLO_IMGSZ
-		self.input_dtype = np.float16 if "float16" in str(inp.type).lower() else np.float32
+		self.backend = "opencv_dnn"
+		self.session = None
+		self.net = None
+		self.input_name = "images"
+		self.imgsz_h = YOLO_IMGSZ
+		self.imgsz_w = YOLO_IMGSZ
+		self.input_dtype = np.float32
+
+		if ort is not None:
+			self.backend = "onnxruntime"
+			available = ort.get_available_providers()
+			preferred = [
+				p
+				for p in ("CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider", "CPUExecutionProvider")
+				if p in available
+			] or ["CPUExecutionProvider"]
+			opts = ort.SessionOptions()
+			opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+			self.session = ort.InferenceSession(model_path, sess_options=opts, providers=preferred)
+			inp = self.session.get_inputs()[0]
+			self.input_name = inp.name
+			shape = inp.shape
+			self.imgsz_h = int(shape[2]) if len(shape) >= 4 and isinstance(shape[2], int) and shape[2] > 0 else YOLO_IMGSZ
+			self.imgsz_w = int(shape[3]) if len(shape) >= 4 and isinstance(shape[3], int) and shape[3] > 0 else YOLO_IMGSZ
+			self.input_dtype = np.float16 if "float16" in str(inp.type).lower() else np.float32
+		else:
+			self.net = cv2.dnn.readNetFromONNX(model_path)
+			self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+			self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
 
 	def _letterbox(self, image: np.ndarray):
 		ih, iw = image.shape[:2]
@@ -90,10 +104,16 @@ class OnnxYoloDetector:
 		"""Returns list of (x1, y1, x2, y2, conf) sorted descending by confidence."""
 		ih, iw = image.shape[:2]
 		blob, scale, pad_x, pad_y = self._letterbox(image)
-		outputs = self.session.run(None, {self.input_name: blob})
-		if not outputs:
+		if self.backend == "onnxruntime" and self.session is not None:
+			outputs = self.session.run(None, {self.input_name: blob})
+			if not outputs:
+				return []
+			raw = np.asarray(outputs[0])
+		elif self.net is not None:
+			self.net.setInput(blob)
+			raw = np.asarray(self.net.forward())
+		else:
 			return []
-		raw = np.asarray(outputs[0])
 		if raw.ndim == 3:
 			raw = raw[0]
 
@@ -294,8 +314,8 @@ class DetectorHybrid:
 					except Exception:
 						self.yolo_model = None
 
-		# 2. Default lightweight path: ONNX Runtime (best.onnx) with zero PyTorch dependency
-		if self.yolo_model is None and ort is not None:
+		# 2. Default lightweight path: ONNX (via onnxruntime or OpenCV DNN on Python 3.15+)
+		if self.yolo_model is None:
 			for cand_path in (
 				os.path.join(repo_root, "models", "best.onnx"),
 				os.path.join(repo_root, "best.onnx"),
