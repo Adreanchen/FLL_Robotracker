@@ -2,41 +2,29 @@ services:
   fll-tracker:
     build:
       context: .
-      dockerfile: Dockerfile
-      args:
-        PYTORCH_BASE_IMAGE: ${PYTORCH_BASE_IMAGE:-nvcr.io/nvidia/pytorch:25.11-py3}
-    image: fll-yolo26x-spark:latest
+      # Default slim (~350 MB ONNX Runtime) image; switch to Dockerfile.dgx for NVIDIA DGX Spark TensorRT
+      dockerfile: ${DOCKERFILE:-Dockerfile}
+    image: fll-yolo-vision:latest
     container_name: fll-yolo26x
     restart: unless-stopped
 
-    # Required on NVIDIA DGX Spark (GB10 unified memory + /dev/shm for SharedMemory & DataLoader)
-    ipc: host
-    ulimits:
-      memlock: -1
-      stack: 67108864
-
-    # NVIDIA Blackwell GB10 GPU access (NVIDIA Container Toolkit)
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-
     ports:
       - "${FRONTEND_PORT:-3000}:3000"  # Video Wall / OBS Display
-      - "${BACKEND_PORT:-8002}:8002"   # Match Control Panel, REST API, WebSocket & MJPEG
+      - "${BACKEND_PORT:-8002}:8002"   # Secure Control Studio, REST API, WebSocket & MJPEG
 
     environment:
-      # Camera index (0, 1), V4L2 device (/dev/video0), RTSP URL, or video path (e.g. videos/match.mp4)
       VIDEO_SOURCE: ${VIDEO_SOURCE:-0}
       LEFT_GPU: ${LEFT_GPU:-0}
       RIGHT_GPU: ${RIGHT_GPU:-0}
       SERVE_STATIC_FRONTEND: "1"
       TZ: ${TZ:-Europe/Vienna}
+      CONTROL_PASSWORD: ${CONTROL_PASSWORD:-}
+      CONTROL_PASSWORD_HASH: ${CONTROL_PASSWORD_HASH:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
 
-    # Uncomment to pass USB webcam(s) into the container on DGX Spark:
+    # Uncomment to pass USB webcam(s) into the container:
     # group_add:
     #   - video
     # devices:

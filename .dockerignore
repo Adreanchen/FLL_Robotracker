@@ -21,6 +21,7 @@ env/
 # Node build artifacts (rebuilt cleanly inside multi-stage Dockerfile)
 fll-robot-game-livestream/node_modules/
 fll-robot-game-livestream/build/
+fll-robot-game-livestream/dist/
 
 # Large media, datasets & training outputs (mounted as volumes at runtime)
 videos/
@@ -39,7 +40,7 @@ dataset/valid/labels/*
 dataset/test/images/*
 dataset/test/labels/*
 
-# Hardware-specific / duplicate model artifacts (models/best.pt is kept in the image)
+# Duplicate model artifacts (models/best.onnx and models/best.pt are kept)
 best.pt
+best.onnx
 *.engine
-*.onnx
