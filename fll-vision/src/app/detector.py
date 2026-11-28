@@ -385,16 +385,28 @@ class DetectorHybrid:
 		fh_box = max(16, min(orig_h - fy, int(round(sh))))
 		return (fx, fy, fw_box, fh_box)
 
-	def _filter_yolo_candidates(self, table_frame: np.ndarray, xyxy_conf_list):
-		"""Applies geometric, skin/hand-rejection, and LEGO appearance checks to raw detections."""
+	def _filter_yolo_candidates(self, table_frame: np.ndarray, xyxy_conf_list, motion_mask=None):
+		"""
+		Filters YOLO candidates against geometric, skin/hand-rejection, and LEGO appearance
+		guards, then scores all valid candidates by confidence, motion activity, tracking
+		continuity, and assembled-hub density so static loose parts/hands don't steal focus.
+		"""
 		orig_h, orig_w = table_frame.shape[:2]
-		for x1, y1, x2, y2, _conf in xyxy_conf_list:
+		min_motion_px = max(12, int(MIN_MOTION_PIXELS * 0.35))
+		max_step = max(DETECTION_WIDTH, DETECTION_HEIGHT) * MAX_STEP_RATIO
+
+		best_score = -1.0
+		best_raw = None
+
+		for x1, y1, x2, y2, conf in xyxy_conf_list:
 			ix1 = max(0, min(orig_w - 1, int(round(x1))))
 			iy1 = max(0, min(orig_h - 1, int(round(y1))))
 			ix2 = max(ix1 + 1, min(orig_w, int(round(x2))))
 			iy2 = max(iy1 + 1, min(orig_h, int(round(y2))))
 			area = float((ix2 - ix1) * (iy2 - iy1))
-			if area < (orig_w * orig_h) * MIN_AREA_RATIO or area > (orig_w * orig_h) * MAX_AREA_RATIO:
+			frame_area = float(max(1, orig_w * orig_h))
+			area_ratio = area / frame_area
+			if area_ratio < MIN_AREA_RATIO or area_ratio > MAX_AREA_RATIO:
 				continue
 			crop = table_frame[iy1:iy2, ix1:ix2]
 			ycrcb_c = cv2.cvtColor(crop, cv2.COLOR_BGR2YCrCb)
@@ -449,16 +461,43 @@ class DetectorHybrid:
 			cyan_px = cv2.countNonZero(cv2.inRange(hsv_c, (82, 60, 55), (106, 255, 255)))
 			if white_ratio < 0.08 and (cyan_px / area) < 0.03:
 				continue
+
 			raw_w = max(16.0, x2 - x1)
 			raw_h = max(16.0, y2 - y1)
 			raw_cx = x1 + raw_w * 0.5
 			raw_cy = y1 + raw_h * 0.5
-			self.last_center = (
-				raw_cx * DETECTION_WIDTH / float(orig_w),
-				raw_cy * DETECTION_HEIGHT / float(orig_h),
-			)
-			return self._update_smooth_bbox(raw_cx, raw_cy, raw_w, raw_h, orig_w, orig_h)
-		return None
+			det_cx = raw_cx * DETECTION_WIDTH / float(orig_w)
+			det_cy = raw_cy * DETECTION_HEIGHT / float(orig_h)
+
+			score = float(conf) * (1.0 + 0.35 * min(1.0, white_ratio))
+			if area_ratio > 0.055 and white_ratio < 0.30:
+				score *= 0.80
+
+			if motion_mask is not None:
+				mx1 = max(0, int(ix1 * DETECTION_WIDTH / float(orig_w)) - 2)
+				my1 = max(0, int(iy1 * DETECTION_HEIGHT / float(orig_h)) - 2)
+				mx2 = min(DETECTION_WIDTH, int(ix2 * DETECTION_WIDTH / float(orig_w)) + 2)
+				my2 = min(DETECTION_HEIGHT, int(iy2 * DETECTION_HEIGHT / float(orig_h)) + 2)
+				if mx2 > mx1 and my2 > my1:
+					active_px = int(cv2.countNonZero(motion_mask[my1:my2, mx1:mx2]))
+					if active_px >= min_motion_px:
+						score *= 1.65
+
+			if self.last_center is not None:
+				dist = math.hypot(det_cx - self.last_center[0], det_cy - self.last_center[1])
+				if dist <= max_step:
+					score *= 1.40
+
+			if score > best_score:
+				best_score = score
+				best_raw = (raw_cx, raw_cy, raw_w, raw_h, det_cx, det_cy)
+
+		if best_raw is None:
+			return None
+
+		raw_cx, raw_cy, raw_w, raw_h, det_cx, det_cy = best_raw
+		self.last_center = (det_cx, det_cy)
+		return self._update_smooth_bbox(raw_cx, raw_cy, raw_w, raw_h, orig_w, orig_h)
 
 	def _detect_stationary_robot(self, table_frame: np.ndarray):
 		"""
@@ -622,7 +661,7 @@ class DetectorHybrid:
 				min_corner_teal = 220 if y0 < 200 else 105
 			else:
 				min_corner_teal = 135 if y0 < 200 else 75
-			if teal_cnt >= min_corner_teal and teal_cnt > best_corner_cnt:
+			if teal_cnt >= min_corner_teal:
 				clustered = cv2.morphologyEx(teal_in_arc, cv2.MORPH_CLOSE, self.kernel_cluster)
 				t_cnts, _ = cv2.findContours(clustered, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 				if not t_cnts:
@@ -636,11 +675,18 @@ class DetectorHybrid:
 				rx1 = min(x1 - 4, tx1 + 10)
 				ry1 = min(y1 - 4, ty1 + 26)
 				bw, bh = max(40, rx1 - rx0), max(44, ry1 - ry0)
+				# Require an assembled bright SPIKE hub surface inside the corner box (rejects loose spare cyan wheels)
+				hub_in_box = int(np.count_nonzero((V[ry0:ry1, rx0:rx1] >= 220) & (S[ry0:ry1, rx0:rx1] <= 42)))
+				if hub_in_box < int(bw * bh * 0.10):
+					continue
+				corner_score = teal_cnt + hub_in_box
+				if corner_score <= best_corner_cnt:
+					continue
 				fx = ox0 + int(round(rx0 * sw / float(W)))
 				fy = oy0 + int(round(ry0 * sh / float(H_grid)))
 				fw = int(round(bw * sw / float(W)))
 				fh = int(round(bh * sh / float(H_grid)))
-				best_corner_cnt = teal_cnt
+				best_corner_cnt = corner_score
 				best_corner = (fx, fy, fw, fh)
 
 		return best_corner
@@ -711,12 +757,13 @@ class DetectorHybrid:
 				static_mask = cv2.bitwise_not(cv2.dilate(mask_s, self.kernel_open))
 				cv2.accumulateWeighted(blur, self.bg_float, 0.12, mask=static_mask)
 
-		# 3. Primary ML Detector (ONNX Runtime by default; TensorRT/PyTorch when installed)
+		# 3. Primary ML Detector (ONNX via onnxruntime/OpenCV DNN; TensorRT/PyTorch when installed)
+		active_motion_mask = None if first_frame else motion_mask
 		if self.onnx_model is not None:
 			try:
 				cands = self.onnx_model.predict(table_frame, conf_thresh=YOLO_CONF)
 				if cands:
-					matched = self._filter_yolo_candidates(table_frame, cands)
+					matched = self._filter_yolo_candidates(table_frame, cands, motion_mask=active_motion_mask)
 					if matched is not None:
 						return matched
 			except Exception:
@@ -742,7 +789,7 @@ class DetectorHybrid:
 						(float(xyxy[int(idx)][0]), float(xyxy[int(idx)][1]), float(xyxy[int(idx)][2]), float(xyxy[int(idx)][3]), float(confs[int(idx)]))
 						for idx in np.argsort(-confs)
 					]
-					matched = self._filter_yolo_candidates(table_frame, cands)
+					matched = self._filter_yolo_candidates(table_frame, cands, motion_mask=active_motion_mask)
 					if matched is not None:
 						return matched
 			except Exception:
