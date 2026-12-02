@@ -315,7 +315,24 @@ class DetectorHybrid:
 					except Exception:
 						self.yolo_model = None
 
-		# 2. Default lightweight path: ONNX (via onnxruntime or OpenCV DNN on Python 3.15+)
+		# 2. On CUDA systems without TensorRT .engine or CUDA ONNX Runtime, prefer PyTorch FP16 (.pt) over CPU ONNX
+		ort_has_cuda = bool(ort is not None and "CUDAExecutionProvider" in ort.get_available_providers())
+		if self.yolo_model is None and use_cuda and not ort_has_cuda and YOLO is not None:
+			self.yolo_device = "cuda:0"
+			self.yolo_half = True
+			for cand_path in (
+				os.path.join(repo_root, "models", "best.pt"),
+				os.path.join(repo_root, "best.pt"),
+				os.path.join(repo_root, "fll-vision", "best.pt"),
+			):
+				if os.path.isfile(cand_path):
+					try:
+						self.yolo_model = YOLO(cand_path, task="detect")
+						break
+					except Exception:
+						self.yolo_model = None
+
+		# 3. Default lightweight path: ONNX (via onnxruntime or OpenCV DNN on Python 3.15+)
 		if self.yolo_model is None:
 			for cand_path in (
 				os.path.join(repo_root, "models", "best.onnx"),
@@ -329,7 +346,7 @@ class DetectorHybrid:
 					except Exception:
 						self.onnx_model = None
 
-		# 3. Optional PyTorch (.pt) fallback when Ultralytics is installed and ONNX is absent
+		# 4. Optional PyTorch (.pt) fallback when Ultralytics is installed and ONNX is absent
 		if self.yolo_model is None and self.onnx_model is None and YOLO is not None and torch is not None:
 			self.yolo_device = "cuda:0" if use_cuda else "cpu"
 			self.yolo_half = use_cuda
