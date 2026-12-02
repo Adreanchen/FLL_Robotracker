@@ -54,7 +54,7 @@ VIDEO_SOURCE = _resolve_video_source()
 
 # Frame rates, resolutions & encoding
 TARGET_FPS = 60
-DETECTION_FPS = 15           # Frames per second to analyze per table (15 FPS default; <= 0 or None analyzes every new frame)
+DETECTION_FPS = 60           # Frames per second to analyze per table (15 FPS default; <= 0 or None analyzes every new frame)
 JPEG_QUALITY = 78            # Clean MJPEG encoding with low latency
 STREAM_WIDTH = 1920          # Camera capture and stream/videowall output width
 STREAM_HEIGHT = 1080         # Camera capture and stream/videowall output height
