@@ -117,11 +117,3 @@ python run.py train
 python run.py export        # Exports models/best.onnx (or pass --export-only best.pt for .engine)
 python run.py track         # Standalone OpenCV debug window
 ```
-
----
-
-## 6. Running Automated Tests
-
-```bash
-python -m pytest -v tests/test_upgrades.py
-```
