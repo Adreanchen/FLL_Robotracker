@@ -28,7 +28,7 @@ DEFAULT_VIDEO_DIR = "videos"
 DEFAULT_OUTPUT_DIR = os.path.join("dataset", "raw")
 DEFAULT_DATASET_DIR = "dataset_v2"
 DEFAULT_FRAME_INTERVAL = 10
-DEFAULT_AUTO_LABEL_INTERVAL = 35
+DEFAULT_AUTO_LABEL_INTERVAL = 20
 DEFAULT_JPEG_QUALITY = 95
 
 # Playable inner FLL table regions in 1280x720 dual-table reference framing
@@ -44,16 +44,17 @@ ALIGN_TEMPLATE_RECT = (700, 250, 850, 450)
 ALIGN_SEARCH_RECT = (620, 180, 930, 520)
 
 # Video-level split configuration for the 14 recordings in videos/
-# Whole videos held out for validation (bright/dark SPIKE, grey Technic, mission resets, empty mats)
+# Whole video held out for validation (dark SPIKE + 2nd robot + hands)
 VALID_VIDEO_STEMS = {
 	"raw_20261113_154831",
-	"raw_20261113_155437",
-	"raw_20261113_155650",
 }
-# Contiguous temporal block split with buffer gap for unique dual-table multi-color video
-# [0, 5500) -> train, [5500, 5700) -> skipped buffer, [5700, end) -> valid
+# Contiguous temporal block splits with 150-frame buffer gaps:
+# [0, train_end) -> train, [train_end, valid_start) -> skipped gap, [valid_start, end) -> valid
+# Ensures train sees both dark (155144) and bright (155437) grey Technic robots + both videobombe phases
 TEMPORAL_SPLIT_VIDEOS: Dict[str, Tuple[int, int]] = {
-	"videobombe": (5500, 5700),
+	"raw_20261113_155437": (1850, 2000),
+	"raw_20261113_155650": (450, 600),
+	"videobombe": (5500, 5650),
 }
 # Videos containing static spare-parts bins on the top-left table (kept as hard negatives)
 BIN_LEFT_TOP_VIDEOS = {"raw_20261113_153123"}
@@ -779,6 +780,7 @@ def build_auto_labeled_dataset(
 
 	split_pos: Dict[str, List[Tuple[str, np.ndarray, List[str]]]] = {"train": [], "valid": []}
 	split_zoom: Dict[str, List[Tuple[str, np.ndarray, List[str]]]] = {"train": [], "valid": []}
+	split_priority_neg: Dict[str, List[Tuple[str, np.ndarray, List[str]]]] = {"train": [], "valid": []}
 	split_neg: Dict[str, List[Tuple[str, np.ndarray, List[str]]]] = {"train": [], "valid": []}
 
 	for vpath in video_paths:
@@ -793,6 +795,7 @@ def build_auto_labeled_dataset(
 		lx1, ly1, lx2, ly2 = shift_rect(LEFT_TABLE_CROP, dx, dy, w_ref, h_ref)
 		rx1, ry1, rx2, ry2 = shift_rect(RIGHT_TABLE_CROP, dx, dy, w_ref, h_ref)
 		is_bin_video = vstem in BIN_LEFT_TOP_VIDEOS
+		vid_interval = max(10, frame_interval // 2) if is_bin_video else frame_interval
 
 		cap = cv2.VideoCapture(vpath)
 		if not cap.isOpened():
@@ -808,7 +811,7 @@ def build_auto_labeled_dataset(
 			ret = cap.grab()
 			if not ret:
 				break
-			if fidx % frame_interval == 0:
+			if fidx % vid_interval == 0:
 				split_name = assign_frame_split(vstem, fidx, fallback_valid_stems)
 				if split_name is not None:
 					ok, frame = cap.retrieve()
@@ -837,18 +840,20 @@ def build_auto_labeled_dataset(
 							if left_labels:
 								split_pos[split_name].append((f"{base_name}_left", frame[ly1:ly2, lx1:lx2].copy(), left_labels))
 							elif not left_boxes and max_left_fg_area < 280.0:
-								# Verified robot-free left table (empty mat, glare, or hands/arms)
-								split_neg[split_name].append((f"{base_name}_left_neg", frame[ly1:ly2, lx1:lx2].copy(), []))
+								# Verified robot-free left table; prioritize frames with hands/arms
+								target_neg_list = split_priority_neg[split_name] if fg_skin_px >= 120 else split_neg[split_name]
+								target_neg_list.append((f"{base_name}_left_neg", frame[ly1:ly2, lx1:lx2].copy(), []))
 							if is_bin_video:
 								# Top-left half crop containing spare-parts bins + organizer tray + sorting hands
 								by_end = min(ly2, 380 + dy)
-								split_neg[split_name].append((f"{base_name}_bins_neg", frame[ly1:by_end, lx1:lx2].copy(), []))
+								split_priority_neg[split_name].append((f"{base_name}_bins_neg", frame[ly1:by_end, lx1:lx2].copy(), []))
 
 							right_labels = format_yolo_labels(boxes, w_ref, h_ref, crop_rect=(rx1, ry1, rx2, ry2))
 							if right_labels:
 								split_pos[split_name].append((f"{base_name}_right", frame[ry1:ry2, rx1:rx2].copy(), right_labels))
 							elif not right_boxes and max_right_fg_area < 280.0:
-								split_neg[split_name].append((f"{base_name}_right_neg", frame[ry1:ry2, rx1:rx2].copy(), []))
+								target_neg_list = split_priority_neg[split_name] if fg_skin_px >= 120 else split_neg[split_name]
+								target_neg_list.append((f"{base_name}_right_neg", frame[ry1:ry2, rx1:rx2].copy(), []))
 
 							# Multi-scale zoomed sub-table crops (train only) so bigger robots are well-represented
 							if include_zooms and split_name == "train" and vid_pos % 2 == 0:
@@ -861,14 +866,16 @@ def build_auto_labeled_dataset(
 							# Only accept verified clean empty frames/crops (computed before person removal)
 							if max_left_fg_area < 280.0 and max_right_fg_area < 280.0:
 								vid_neg += 1
-								split_neg[split_name].append((f"{base_name}_neg_full", frame, []))
-							if max_right_fg_area < 280.0 and (fg_skin_px >= 120 or fidx % (frame_interval * 2) == 0):
-								split_neg[split_name].append((f"{base_name}_neg_right", frame[ry1:ry2, rx1:rx2].copy(), []))
+								target_neg_list = split_priority_neg[split_name] if fg_skin_px >= 120 else split_neg[split_name]
+								target_neg_list.append((f"{base_name}_neg_full", frame, []))
+							if max_right_fg_area < 280.0 and (fg_skin_px >= 120 or fidx % (vid_interval * 2) == 0):
+								target_neg_list = split_priority_neg[split_name] if fg_skin_px >= 120 else split_neg[split_name]
+								target_neg_list.append((f"{base_name}_neg_right", frame[ry1:ry2, rx1:rx2].copy(), []))
 							if is_bin_video:
 								by_end = min(ly2, 380 + dy)
-								split_neg[split_name].append((f"{base_name}_bins_neg", frame[ly1:by_end, lx1:lx2].copy(), []))
+								split_priority_neg[split_name].append((f"{base_name}_bins_neg", frame[ly1:by_end, lx1:lx2].copy(), []))
 							elif max_left_fg_area < 280.0 and fg_skin_px >= 120:
-								split_neg[split_name].append((f"{base_name}_neg_left", frame[ly1:ly2, lx1:lx2].copy(), []))
+								split_priority_neg[split_name].append((f"{base_name}_neg_left", frame[ly1:ly2, lx1:lx2].copy(), []))
 
 			fidx += 1
 
@@ -894,16 +901,23 @@ def build_auto_labeled_dataset(
 	for split_name in ("train", "valid"):
 		pos_list = split_pos[split_name]
 		zoom_list = split_zoom[split_name]
+		prio_list = split_priority_neg[split_name]
 		neg_list = split_neg[split_name]
 
-		# Cap negatives at ~18% of split size while preserving proportional coverage
+		# Cap negatives at ~18% of split size, keeping all priority hard negatives (bins + hands) first
 		pos_total = len(pos_list) + len(zoom_list)
 		target_neg = max(1, int(round(pos_total * (0.18 / 0.82))))
-		if len(neg_list) > target_neg:
-			step = len(neg_list) / float(target_neg)
-			selected_negs = [neg_list[int(i * step)] for i in range(target_neg)]
+		if len(prio_list) >= target_neg:
+			step = len(prio_list) / float(target_neg)
+			selected_negs = [prio_list[int(i * step)] for i in range(target_neg)]
 		else:
-			selected_negs = neg_list
+			rem = target_neg - len(prio_list)
+			if len(neg_list) > rem:
+				step = len(neg_list) / float(rem)
+				extra_negs = [neg_list[int(i * step)] for i in range(rem)]
+			else:
+				extra_negs = neg_list
+			selected_negs = prio_list + extra_negs
 
 		split_dir = ds_path / split_name
 		for stem, img, labels in pos_list:

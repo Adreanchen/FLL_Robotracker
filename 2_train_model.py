@@ -5,8 +5,8 @@ Fine-tunes a YOLO26 object detection model on the single "robot" class using
 `dataset_v2/data.yaml` (or `dataset/data.yaml` / `--data`).
 
 Automatically adapts defaults to hardware VRAM:
-- Local 8 GB GPUs (e.g. RTX 4060 Laptop): `yolo26s.pt`, `imgsz=960`, `batch=8`, `workers=4`
-  (or override with `--model yolo26m.pt --imgsz 960 --batch 4`).
+- Local 8 GB GPUs (e.g. RTX 4060 Laptop): `yolo26n.pt`, `imgsz=640`, `batch=16`, `workers=4`
+  (or `--preset local-8gb-s` for `yolo26s.pt @ 640`, `--preset local-8gb-m` for `yolo26m.pt @ 960`).
 - High-VRAM GPUs (>16 GB, e.g. DGX Spark): `yolo26x.pt`, `imgsz=1280`, `batch=32`, `workers=8`.
 
 After training, best weights are copied to `./best.pt` and `./models/best.pt`,
@@ -14,7 +14,7 @@ exported to `./best.onnx` and `./models/best.onnx`, and optionally exported to
 TensorRT FP16 `.engine` if `tensorrt` is installed.
 
 Usage:
-    python 2_train_model.py --data dataset_v2/data.yaml --epochs 50
+    python 2_train_model.py --data dataset_v2/data.yaml --epochs 80
     python 2_train_model.py --preset dgx --data dataset_v2/data.yaml
 """
 
@@ -28,7 +28,7 @@ import torch
 from ultralytics import YOLO
 
 DEFAULT_DATA_YAML = "dataset_v2/data.yaml"
-DEFAULT_EPOCHS = 50
+DEFAULT_EPOCHS = 80
 DEFAULT_DEVICE = "auto"
 
 
@@ -99,8 +99,10 @@ def resolve_preset_defaults(
 		def_model, def_imgsz, def_batch, def_workers = "yolo26x.pt", 1280, 32, 8
 	elif preset_norm == "local-8gb-m":
 		def_model, def_imgsz, def_batch, def_workers = "yolo26m.pt", 960, 4, 4
+	elif preset_norm == "local-8gb-s":
+		def_model, def_imgsz, def_batch, def_workers = "yolo26s.pt", 640, 8, 4
 	elif preset_norm == "local-8gb":
-		def_model, def_imgsz, def_batch, def_workers = "yolo26s.pt", 960, 8, 4
+		def_model, def_imgsz, def_batch, def_workers = "yolo26n.pt", 640, 16, 4
 	else:
 		def_model, def_imgsz, def_batch, def_workers = "yolo26n.pt", 640, 8, 0
 
@@ -114,7 +116,7 @@ def resolve_preset_defaults(
 
 def export_onnx_model(
 	weights_path: Path,
-	imgsz: int = 960,
+	imgsz: int = 640,
 	copy_to_deploy: bool = True,
 ) -> Path:
 	"""
@@ -205,7 +207,7 @@ def train_robot_detector(
 	data_yaml: str = DEFAULT_DATA_YAML,
 	base_weights: Optional[str] = None,
 	epochs: int = DEFAULT_EPOCHS,
-	patience: int = 15,
+	patience: int = 20,
 	imgsz: Optional[int] = None,
 	batch: Optional[int] = None,
 	workers: Optional[int] = None,
@@ -217,9 +219,9 @@ def train_robot_detector(
 	stage_only: bool = False,
 ) -> Path:
 	"""
-	Loads the selected YOLO26 base model and fine-tunes it with strong color,
+	Loads the selected YOLO26 base model and fine-tunes it with balanced color,
 	rotation, scale, and mosaic augmentations so robots of any size, color, or
-	shape are detected reliably.
+	shape are detected reliably with high confidence and real-time speed.
 	"""
 	data_path = resolve_data_yaml(data_yaml)
 	resolved_device, vram_gb = resolve_training_device(device)
@@ -254,18 +256,18 @@ def train_robot_detector(
 		pretrained=True,
 		single_cls=True,
 		amp=resolved_device.startswith("cuda"),
-		# Strong overhead color, orientation, and scale invariance
-		mosaic=1.0,
-		close_mosaic=10,
-		hsv_h=0.5,
-		hsv_s=0.7,
-		hsv_v=0.5,
+		# Balanced overhead color, orientation, and scale invariance without underfitting
+		mosaic=0.8,
+		close_mosaic=15,
+		hsv_h=0.15,
+		hsv_s=0.5,
+		hsv_v=0.4,
 		degrees=180.0,
-		scale=0.7,
+		scale=0.5,
 		translate=0.1,
 		fliplr=0.5,
 		flipud=0.5,
-		erasing=0.2,
+		erasing=0.0,
 		workers=resolved_workers,
 		verbose=True,
 	)
@@ -323,15 +325,15 @@ def parse_args():
 		"--preset",
 		type=str,
 		default="auto",
-		choices=("auto", "local-8gb", "local-8gb-m", "dgx", "cpu"),
-		help="Hardware preset: auto (VRAM-aware), local-8gb (yolo26s@960 b8), local-8gb-m (yolo26m@960 b4), dgx (yolo26x@1280 b32)",
+		choices=("auto", "local-8gb", "local-8gb-s", "local-8gb-m", "dgx", "cpu"),
+		help="Hardware preset: auto (VRAM-aware), local-8gb (yolo26n@640 b16), local-8gb-s (yolo26s@640 b8), local-8gb-m (yolo26m@960 b4), dgx (yolo26x@1280 b32)",
 	)
 	parser.add_argument(
 		"--model",
 		"-m",
 		type=str,
 		default=None,
-		help="Override base YOLO weights (e.g., yolo26s.pt, yolo26m.pt, yolo26x.pt)",
+		help="Override base YOLO weights (e.g., yolo26n.pt, yolo26s.pt, yolo26m.pt, yolo26x.pt)",
 	)
 	parser.add_argument(
 		"--epochs",
@@ -343,21 +345,21 @@ def parse_args():
 	parser.add_argument(
 		"--patience",
 		type=int,
-		default=15,
-		help="Early stopping patience in epochs (default: 15)",
+		default=20,
+		help="Early stopping patience in epochs (default: 20)",
 	)
 	parser.add_argument(
 		"--imgsz",
 		type=int,
 		default=None,
-		help="Override training image resolution (preset default: 960 local, 1280 dgx)",
+		help="Override training image resolution (preset default: 640 local, 1280 dgx)",
 	)
 	parser.add_argument(
 		"--batch",
 		"-b",
 		type=int,
 		default=None,
-		help="Override batch size (preset default: 8 local-8gb, 4 local-8gb-m, 32 dgx)",
+		help="Override batch size (preset default: 16 local-8gb, 8 local-8gb-s, 4 local-8gb-m, 32 dgx)",
 	)
 	parser.add_argument(
 		"--workers",
@@ -400,14 +402,14 @@ if __name__ == "__main__":
 	args = parse_args()
 	try:
 		if args.export_onnx:
-			export_onnx_model(Path(args.export_onnx), imgsz=args.imgsz or 960)
+			export_onnx_model(Path(args.export_onnx), imgsz=args.imgsz or 640)
 		elif args.export_only:
 			resolved_device, _ = resolve_training_device(args.device)
 			if not resolved_device.startswith("cuda"):
 				raise RuntimeError(
 					f"TensorRT export requires a CUDA GPU, but resolved device is '{resolved_device}'."
 				)
-			if export_tensorrt_engine(Path(args.export_only), imgsz=args.imgsz or 960, device=resolved_device) is None:
+			if export_tensorrt_engine(Path(args.export_only), imgsz=args.imgsz or 640, device=resolved_device) is None:
 				sys.exit(1)
 		else:
 			train_robot_detector(

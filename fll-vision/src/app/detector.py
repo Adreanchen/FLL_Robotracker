@@ -71,9 +71,9 @@ def resolve_target_class_ids(names) -> tuple[int, ...]:
 
 def is_human_hand_or_arm(frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> bool:
 	"""
-	Rejects human hands, fingers, and arms reaching over any table border (including
-	Home/Launch areas holding loose parts) using YCrCb + HSV skin masks with symmetric
-	border checks and no cyan/white bypass.
+	Rejects human hands, fingers, and arms using interior YCrCb + HSV flesh masks
+	(excluding bright printed peach mat artwork Y > 165 and outside-box wood rails)
+	with tight symmetric border checks and zero small-robot or color bias.
 	"""
 	if frame is None or frame.size == 0:
 		return False
@@ -95,28 +95,17 @@ def is_human_hand_or_arm(frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> 
 
 	ycrcb = cv2.cvtColor(crop, cv2.COLOR_BGR2YCrCb)
 	hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+	# Cap Y <= 165 so bright printed peach/tan mat artwork does not trigger skin masks
 	skin_mask = cv2.bitwise_and(
-		cv2.inRange(ycrcb, (40, 133, 77), (255, 177, 127)),
+		cv2.inRange(ycrcb, (40, 133, 77), (165, 177, 127)),
 		cv2.inRange(hsv, (0, 25, 50), (22, 180, 255)),
 	)
 	true_skin_mask = cv2.bitwise_and(
-		cv2.inRange(ycrcb, (40, 138, 77), (255, 177, 127)),
+		cv2.inRange(ycrcb, (40, 138, 77), (165, 177, 127)),
 		cv2.inRange(hsv, (0, 30, 50), (17, 180, 255)),
 	)
 	skin_ratio = cv2.countNonZero(skin_mask) / area
 	true_skin_ratio = cv2.countNonZero(true_skin_mask) / area
-
-	pad = max(14, min(32, int(round(min(fw, fh) * 0.05))))
-	px1, py1 = max(0, x1 - pad), max(0, y1 - pad)
-	px2, py2 = min(fw, x2 + pad), min(fh, y2 + pad)
-	pad_crop = frame[py1:py2, px1:px2]
-	pad_ycrcb = cv2.cvtColor(pad_crop, cv2.COLOR_BGR2YCrCb)
-	pad_hsv = cv2.cvtColor(pad_crop, cv2.COLOR_BGR2HSV)
-	pad_true_skin = cv2.bitwise_and(
-		cv2.inRange(pad_ycrcb, (40, 138, 77), (255, 177, 127)),
-		cv2.inRange(pad_hsv, (0, 30, 50), (17, 180, 255)),
-	)
-	pad_true_skin_ratio = cv2.countNonZero(pad_true_skin) / area
 
 	if fw >= int(fh * 1.15):
 		cx = (x1 + x2) * 0.5
@@ -127,34 +116,29 @@ def is_human_hand_or_arm(frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> 
 			return True
 		if cx <= fw * 0.515:
 			near_border = (
-				x1 < fw * 0.26
-				or x2 > fw * 0.495
-				or y1 < fh * 0.16
-				or y2 > fh * 0.90
+				x1 < fw * 0.235
+				or x2 > fw * 0.50
+				or y1 < fh * 0.13
+				or y2 > fh * 0.92
 			)
 		else:
 			near_border = (
-				x1 < fw * 0.53
-				or x2 > fw * 0.785
-				or y1 < fh * 0.16
-				or y2 > fh * 0.90
+				x1 < fw * 0.525
+				or x2 > fw * 0.80
+				or y1 < fh * 0.13
+				or y2 > fh * 0.92
 			)
 	else:
 		near_border = (
-			x1 < fw * 0.10
-			or x2 > fw * 0.90
-			or y1 < fh * 0.08
-			or y2 > fh * 0.92
+			x1 < fw * 0.04
+			or x2 > fw * 0.96
+			or y1 < fh * 0.04
+			or y2 > fh * 0.96
 		)
 
-	# Reject boxes dominated by skin regardless of blue/white LEGO parts inside
-	if skin_ratio > 0.22 or true_skin_ratio > 0.15:
+	if true_skin_ratio > 0.20 or skin_ratio > 0.28:
 		return True
-	# Reject hands/arms reaching across any border (including Home/Launch corners)
-	if near_border and (skin_ratio > 0.12 or true_skin_ratio > 0.08 or pad_true_skin_ratio > 0.08):
-		return True
-	# Reject interior detections only when skin actually enters the box or dominates it
-	if not near_border and (true_skin_ratio > 0.10 or skin_ratio > 0.14 or (pad_true_skin_ratio > 0.28 and skin_ratio > 0.06)):
+	if near_border and (true_skin_ratio > 0.14 or skin_ratio > 0.20):
 		return True
 	return False
 
@@ -536,6 +520,7 @@ class DetectorHybrid:
 		if self.miss_streak >= 3:
 			self.confirm_streak = 0
 			self.last_center = None
+			self.pending_center = None
 			self.smooth_bbox = None
 		return None
 
@@ -623,6 +608,7 @@ class DetectorHybrid:
 
 		raw_cx, raw_cy, raw_w, raw_h, det_cx, det_cy = best_raw
 		self.last_center = (det_cx, det_cy)
+		self.pending_center = (det_cx, det_cy)
 		return self._update_smooth_bbox(raw_cx, raw_cy, raw_w, raw_h, orig_w, orig_h)
 
 	def detect(self, table_frame: np.ndarray):
@@ -759,6 +745,18 @@ class DetectorHybrid:
 				continue
 			if bw > DETECTION_WIDTH * MAX_BBOX_W_RATIO or bh > DETECTION_HEIGHT * MAX_BBOX_H_RATIO:
 				continue
+			b_area = float(max(1, bw * bh))
+			extent = area / b_area
+			if extent < 0.25:
+				continue
+			hull_area = max(1.0, float(cv2.contourArea(cv2.convexHull(c))))
+			if (area / hull_area) < 0.40:
+				continue
+			phys_w = bw * scale_x
+			phys_h = bh * scale_y
+			aspect = max(phys_w, phys_h) / max(1.0, min(phys_w, phys_h))
+			if aspect > 3.2:
+				continue
 			active_px = int(cv2.countNonZero(motion_mask[by : by + bh, bx : bx + bw]))
 			if active_px < min_contour_motion:
 				continue
@@ -810,6 +808,14 @@ class DetectorHybrid:
 
 		mcx = px1 + bw_merged * 0.5
 		mcy = py1 + bh_merged * 0.5
+		cont_radius = max(DETECTION_WIDTH, DETECTION_HEIGHT) * 0.28
+		if self.pending_center is None or math.hypot(mcx - self.pending_center[0], mcy - self.pending_center[1]) > cont_radius:
+			self.pending_center = (mcx, mcy)
+			self.last_center = (mcx, mcy)
+			self.confirm_streak = 1
+			return None
+
+		self.pending_center = (mcx, mcy)
 		self.last_center = (mcx, mcy)
 		self.confirm_streak = min(CONFIRM_FRAMES + 2, self.confirm_streak + 1)
 

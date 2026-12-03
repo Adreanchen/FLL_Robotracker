@@ -307,3 +307,40 @@ def test_select_best_robot_detection_filters_non_robot_classes():
 	assert det is not None
 	assert det[0:4] == (220, 220, 320, 320)
 	assert pytest.approx(det[6], abs=1e-4) == 0.72
+
+
+def test_robot_over_bright_peach_mat_and_near_wood_rail_not_rejected():
+	# Bright printed peach mat (Y > 165) around/inside bbox corners + wood rail outside bbox
+	frame = np.full((600, 384, 3), (170, 200, 250), dtype=np.uint8)  # Y ~ 211 (bright peach mat)
+	# Wooden rail along right edge (x=355..384)
+	_paint_skin_patch(frame, 355, 0, 384, 600)
+	# Dark robot parked at x=280..350 (near border ~91% of width, zero skin inside)
+	frame[480:545, 280:350] = (25, 30, 35)
+	assert is_human_hand_or_arm(frame, (280, 480, 350, 545)) is False
+
+	# Robot sitting directly on bright peach mat with 40% mat corners visible inside bbox
+	frame2 = np.full((600, 384, 3), (170, 200, 250), dtype=np.uint8)
+	frame2[260:330, 140:210] = (30, 35, 30)
+	assert is_human_hand_or_arm(frame2, (130, 250, 220, 340)) is False
+
+
+def test_motion_fallback_rejects_thin_wall_slivers_and_single_frame_teleports():
+	det = _make_bare_detector()
+	bg = np.full((600, 360, 3), (45, 70, 45), dtype=np.uint8)
+	assert det.detect(bg) is None
+	assert det.detect(bg) is None
+
+	# Thin wall-edge sliver (aspect > 3.2) must be rejected
+	for _ in range(3):
+		f_sliver = bg.copy()
+		f_sliver[0:24, 60:240] = (220, 220, 220)  # 180x24 = 7.5:1 sliver
+		assert det.detect(f_sliver) is None
+
+	# Single-frame teleport across table must reset confirm_streak and not emit jump
+	f_top = bg.copy()
+	f_top[40:110, 140:210] = (25, 25, 30)
+	assert det.detect(f_top) is None  # confirm_streak = 1
+
+	f_bot = bg.copy()
+	f_bot[450:520, 140:210] = (25, 25, 30)  # > 50% jump away from f_top
+	assert det.detect(f_bot) is None  # teleport resets confirm_streak to 1!

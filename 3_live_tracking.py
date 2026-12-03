@@ -387,6 +387,14 @@ def detect_motion_fallback(
 			continue
 
 		bx, by, bw, bh = cv2.boundingRect(c)
+		if bw <= 0 or bh <= 0:
+			continue
+		if (area / float(bw * bh)) < 0.25:
+			continue
+		hull_area = max(1.0, float(cv2.contourArea(cv2.convexHull(c))))
+		if (area / hull_area) < 0.40:
+			continue
+
 		x1 = max(0, int(round(bx * sx)))
 		y1 = max(0, int(round(by * sy)))
 		x2 = min(frame_w, int(round((bx + bw) * sx)))
@@ -395,6 +403,8 @@ def detect_motion_fallback(
 		box_w = x2 - x1
 		box_h = y2 - y1
 		if box_w < 24 or box_h < 24:
+			continue
+		if max(box_w, box_h) / max(1.0, float(min(box_w, box_h))) > 3.2:
 			continue
 		if frame_w >= int(frame_h * 1.15):
 			if box_w > int(frame_w * 0.25) or box_h > int(frame_h * 0.55):
