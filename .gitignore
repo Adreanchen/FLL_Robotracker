@@ -1,0 +1,46 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Runtime state, generated password logs & recordings
+data/
+recordings/*
+!recordings/.gitkeep
+*.log
+
+# Sample & match videos (keep folder structure only)
+videos/*
+!videos/.gitkeep
+
+# Compiled / local model caches (keep models/best.pt & models/best.onnx tracked)
+models/*.engine
+models/*.trt
+models/*.cache
+
+# Legacy reference folder (if present locally)
+old_project/
+
+# Frontend build & dependencies (built cleanly in Docker or via npm run build)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Python virtualenvs, caches & test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

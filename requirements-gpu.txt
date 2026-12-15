@@ -1,0 +1,8 @@
+# Heavy GPU / TensorRT / Training Requirements (PyTorch CUDA + Ultralytics)
+-r requirements.txt
+
+torch>=2.5.0
+torchvision>=0.20.0
+ultralytics>=8.4.200
+onnx>=1.16.0
+onnxslim>=0.1.31

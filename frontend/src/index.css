@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter/Inter-VariableFont_opsz,wght.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "CARDOT";
+  src: url("./assets/fonts/CARDOT/CARDOT_Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "CARDOT";
+  src: url("./assets/fonts/CARDOT/CARDOT_Semibold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Digital Dismay";
+  src: url("./assets/fonts/Digital_Dismay/Digital_Dismay.otf") format("opentype");
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --fll-red: #ed1c24;
+  --fll-blue: #0066b3;
+  --fll-orange: #f39100;
+}
+
+body {
+  margin: 0;
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+}
+
+.font-cardot {
+  font-family: "CARDOT", "Inter", sans-serif;
+}
+
+.font-digital {
+  font-family: "Digital Dismay", ui-monospace, monospace;
+}
+
+@keyframes wall-marquee {
+  0% {
+    transform: translateX(65%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.animate-wall-marquee {
+  display: inline-block;
+  white-space: nowrap;
+  animation: wall-marquee 12s linear infinite;
+}

@@ -1,0 +1,40 @@
+# Lightweight Single-Container Deployment (Python 3.15 + OpenCV DNN ONNX)
+# For NVIDIA DGX Spark (GB10 GPU + TensorRT), use:
+#   docker compose -f docker-compose.dgx.yml up -d --build
+services:
+  robotracki:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PYTHON_VERSION: ${PYTHON_VERSION:-3.15}
+    image: robotracki-v2:latest
+    container_name: robotracki-v2
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      PORT: "8000"
+      HOST: "0.0.0.0"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CAMERA_TOPOLOGY: ${CAMERA_TOPOLOGY:-single}
+      VIDEO_SOURCE: ${VIDEO_SOURCE:-0}
+      SECONDARY_VIDEO_SOURCE: ${SECONDARY_VIDEO_SOURCE:-}
+      ACTIVE_MODEL: ${ACTIVE_MODEL:-auto}
+      YOLO_IMGSZ: ${YOLO_IMGSZ:-640}
+      YOLO_CONF: ${YOLO_CONF:-0.55}
+      DETECTION_FPS: ${DETECTION_FPS:-30}
+      TARGET_FPS: ${TARGET_FPS:-60}
+      TZ: ${TZ:-Europe/Vienna}
+      CONTROL_PASSWORD: ${CONTROL_PASSWORD:-}
+      CONTROL_PASSWORD_HASH: ${CONTROL_PASSWORD_HASH:-}
+      AUTH_DISABLED: ${AUTH_DISABLED:-0}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
+    volumes:
+      - ./models:/app/models
+      - ./videos:/app/videos
+      - ./recordings:/app/recordings
+      - ./data:/app/data
+      - ./teams.txt:/app/teams.txt
