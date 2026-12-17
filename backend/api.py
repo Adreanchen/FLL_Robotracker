@@ -532,14 +532,20 @@ def create_app(
 	# Sources (Single / Dual Camera Topology + Hot-Plug + Videos + RTSP)
 	# -----------------------------------------------------------------------
 	@app.get("/api/sources", dependencies=[Depends(require_auth)])
-	async def list_sources():
+	async def list_sources(probe: bool = Query(default=True)):
 		status_info = pipeline.get_source_status()
 		active_specs = status_info.get("activeSpecs", [])
 		active_res = status_info.get("activeResolutions", {})
-		cameras, videos = await asyncio.gather(
-			asyncio.to_thread(probe_cameras, active_specs, active_res),
-			asyncio.to_thread(list_video_files, WORKSPACE_ROOT),
-		)
+		videos = await asyncio.to_thread(list_video_files, WORKSPACE_ROOT)
+		cameras: List[dict] = []
+		if probe:
+			try:
+				cameras = await asyncio.wait_for(
+					asyncio.to_thread(probe_cameras, active_specs, active_res),
+					timeout=4.0,
+				)
+			except Exception as exc:
+				logger.warning("Camera probe timed out or failed: %s", exc)
 		return {
 			"active": status_info,
 			"cameras": cameras,

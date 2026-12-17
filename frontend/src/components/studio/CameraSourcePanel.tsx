@@ -19,23 +19,28 @@ export const CameraSourcePanel: React.FC<CameraSourcePanelProps> = ({
   const [scanning, setScanning] = useState(false);
   const [applying, setApplying] = useState(false);
 
-  const loadSources = useCallback(async () => {
-    setScanning(true);
-    try {
-      const res = await apiRequest<SourcesResponse>("/api/sources");
-      setData(res);
-      setTopology(res.active.topology);
-      if (res.active.primary.id) setPrimarySource(res.active.primary.id);
-      if (res.active.secondary.id) setSecondarySource(res.active.secondary.id);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Failed scanning sources", true);
-    } finally {
-      setScanning(false);
-    }
-  }, [onNotify]);
+  const loadSources = useCallback(
+    async (probeCameras = true) => {
+      setScanning(true);
+      try {
+        const res = await apiRequest<SourcesResponse>(
+          `/api/sources?probe=${probeCameras ? "1" : "0"}`
+        );
+        setData(res);
+        setTopology(res.active.topology);
+        if (res.active.primary.id) setPrimarySource(res.active.primary.id);
+        if (res.active.secondary.id) setSecondarySource(res.active.secondary.id);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Failed scanning sources", true);
+      } finally {
+        setScanning(false);
+      }
+    },
+    [onNotify]
+  );
 
   useEffect(() => {
-    loadSources();
+    loadSources(false).then(() => loadSources(true));
   }, [loadSources]);
 
   const applySources = async () => {
@@ -123,9 +128,9 @@ export const CameraSourcePanel: React.FC<CameraSourcePanelProps> = ({
 
         <button
           type="button"
-          onClick={loadSources}
+          onClick={() => loadSources(true)}
           disabled={scanning}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
           Scan Cameras
@@ -168,31 +173,33 @@ export const CameraSourcePanel: React.FC<CameraSourcePanelProps> = ({
           renderPicker("Secondary Camera (Blue Table)", secondarySource, setSecondarySource)}
       </div>
 
-      {data && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
-            <Video className="h-3.5 w-3.5" />
-            <span>
-              Active: <strong>{data.active.primary.label}</strong>{" "}
-              {data.active.primary.resolution ? `(${data.active.primary.resolution.join("x")})` : ""}
-            </span>
-            {data.active.topology === "dual" && data.active.secondary.label !== "None" && (
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
+          {data && (
+            <>
+              <Video className="h-3.5 w-3.5" />
               <span>
-                + <strong>{data.active.secondary.label}</strong>
+                Active: <strong>{data.active.primary.label}</strong>{" "}
+                {data.active.primary.resolution ? `(${data.active.primary.resolution.join("x")})` : ""}
               </span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={applying}
-            onClick={applySources}
-            className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 shadow hover:bg-amber-400 disabled:opacity-50"
-          >
-            {applying ? "Switching..." : "Apply Video Source"}
-          </button>
+              {data.active.topology === "dual" && data.active.secondary.label !== "None" && (
+                <span>
+                  + <strong>{data.active.secondary.label}</strong>
+                </span>
+              )}
+            </>
+          )}
         </div>
-      )}
+
+        <button
+          type="button"
+          disabled={applying}
+          onClick={applySources}
+          className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 shadow hover:bg-amber-400 disabled:opacity-50"
+        >
+          {applying ? "Switching..." : "Apply Video Source"}
+        </button>
+      </div>
     </div>
   );
 };

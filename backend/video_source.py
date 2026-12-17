@@ -194,7 +194,11 @@ def list_video_files(workspace_root: Union[str, Path] = WORKSPACE_ROOT) -> List[
 	for directory in (root / "videos", root / "recordings", root):
 		if not directory.is_dir():
 			continue
-		for entry in sorted(directory.iterdir(), key=lambda p: p.name.lower()):
+		try:
+			entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+		except OSError:
+			continue
+		for entry in entries:
 			if not entry.is_file() or entry.suffix.lower() not in VIDEO_EXTENSIONS:
 				continue
 			rel = entry.relative_to(root).as_posix()
