@@ -60,6 +60,7 @@ export const PolygonCanvasEditor: React.FC<PolygonCanvasEditorProps> = ({
   const [channel, setChannel] = useState<"primary" | "secondary">("primary");
   const [saving, setSaving] = useState(false);
 
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const preDragSnapshotRef = useRef<TableZoneConfig | null>(null);
@@ -73,6 +74,16 @@ export const PolygonCanvasEditor: React.FC<PolygonCanvasEditorProps> = ({
       if (frozenUrl) URL.revokeObjectURL(frozenUrl);
     };
   }, [frozenUrl]);
+
+  useEffect(() => {
+    return () => {
+      const img = imgRef.current;
+      if (img) {
+        img.src = "";
+        img.removeAttribute("src");
+      }
+    };
+  }, []);
 
   const commitChange = (next: TableZoneConfig) => {
     setUndoStack((u) => [...u.slice(-19), cloneZones(zones)]);
@@ -509,6 +520,7 @@ export const PolygonCanvasEditor: React.FC<PolygonCanvasEditorProps> = ({
       <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-neutral-950 shadow-sm dark:border-slate-800">
         <div className="relative aspect-video w-full">
           <img
+            ref={imgRef}
             src={frozenUrl || liveStreamUrl}
             alt="Calibration Raw Feed"
             className="h-full w-full select-none object-fill"

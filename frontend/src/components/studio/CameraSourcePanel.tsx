@@ -18,10 +18,12 @@ export const CameraSourcePanel: React.FC<CameraSourcePanelProps> = ({
   const [secondarySource, setSecondarySource] = useState("");
   const [scanning, setScanning] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadSources = useCallback(
     async (probeCameras = true) => {
       setScanning(true);
+      setLoadError(null);
       try {
         const res = await apiRequest<SourcesResponse>(
           `/api/sources?probe=${probeCameras ? "1" : "0"}`
@@ -31,7 +33,9 @@ export const CameraSourcePanel: React.FC<CameraSourcePanelProps> = ({
         if (res.active.primary.id) setPrimarySource(res.active.primary.id);
         if (res.active.secondary.id) setSecondarySource(res.active.secondary.id);
       } catch (err) {
-        onNotify(err instanceof Error ? err.message : "Failed scanning sources", true);
+        const msg = err instanceof Error ? err.message : "Failed scanning sources";
+        setLoadError(msg);
+        onNotify(msg, true);
       } finally {
         setScanning(false);
       }
@@ -40,7 +44,7 @@ export const CameraSourcePanel: React.FC<CameraSourcePanelProps> = ({
   );
 
   useEffect(() => {
-    loadSources(false).then(() => loadSources(true));
+    loadSources(false);
   }, [loadSources]);
 
   const applySources = async () => {
@@ -172,6 +176,12 @@ export const CameraSourcePanel: React.FC<CameraSourcePanelProps> = ({
         {topology === "dual" &&
           renderPicker("Secondary Camera (Blue Table)", secondarySource, setSecondarySource)}
       </div>
+
+      {loadError && (
+        <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-300">
+          {loadError}
+        </div>
+      )}
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">

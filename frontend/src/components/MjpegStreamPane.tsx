@@ -27,6 +27,13 @@ export const MjpegStreamPane: React.FC<MjpegStreamPaneProps> = ({
 
   useEffect(() => {
     setLoaded(false);
+    return () => {
+      const img = imgRef.current;
+      if (img) {
+        img.src = "";
+        img.removeAttribute("src");
+      }
+    };
   }, [src]);
 
   useEffect(() => {

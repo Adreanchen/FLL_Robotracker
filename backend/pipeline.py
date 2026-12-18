@@ -27,6 +27,23 @@ from .video_source import VideoSource, describe_source, enable_high_res_timer
 logger = logging.getLogger("robotracki.pipeline")
 
 
+_STANDBY_CACHE: Dict[str, bytes] = {}
+
+
+def _get_standby_jpeg(subtitle: str = "Select a video or camera in Studio") -> bytes:
+	cached = _STANDBY_CACHE.get(subtitle)
+	if cached is not None:
+		return cached
+	canvas = np.full((360, 640, 3), (18, 24, 38), dtype=np.uint8)
+	cv2.rectangle(canvas, (16, 16), (624, 344), (51, 65, 85), 2)
+	cv2.putText(canvas, "NO VIDEO SOURCE ACTIVE", (155, 165), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (245, 158, 11), 2, cv2.LINE_AA)
+	cv2.putText(canvas, subtitle, (145, 205), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (148, 163, 184), 1, cv2.LINE_AA)
+	ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+	data = buf.tobytes() if ok else b""
+	_STANDBY_CACHE[subtitle] = data
+	return data
+
+
 def encode_raw_frame_jpeg(frame: np.ndarray, max_width: int = 960, quality: int = 82) -> bytes:
 	if frame is None or frame.size == 0:
 		return b""
@@ -378,6 +395,7 @@ class VisionPipeline:
 		self._threads = []
 
 	def _init_sources(self, gen: int) -> None:
+		attempts = 0
 		while self._running:
 			with self._lock:
 				if gen != self._source_gen:
@@ -409,8 +427,10 @@ class VisionPipeline:
 					if gen != self._source_gen:
 						return
 					self._primary_err = str(exc)
-				logger.warning("Source open retry in 1s (%s): %s", p_target, exc)
-				time.sleep(1.0)
+				if attempts == 0 or attempts % 12 == 0:
+					logger.warning("Waiting for video source (%s): %s", p_target, exc)
+				attempts += 1
+				time.sleep(min(5.0, 1.0 + attempts * 0.5))
 
 	def switch_sources(
 		self,
@@ -633,6 +653,7 @@ class VisionPipeline:
 		last_state: Dict[str, tuple] = {"red": (-1, -1, None, ""), "blue": (-1, -1, None, "")}
 		last_enh_seq = {"red": -1, "blue": -1}
 		last_det_seq = {"red": -1, "blue": -1}
+		last_standby_t = {"red": 0.0, "blue": 0.0}
 		fps_t0 = prev_t
 		fps_count = 0
 
@@ -648,6 +669,14 @@ class VisionPipeline:
 				with self._lock:
 					frame, seq, zone = self._get_table_source_frame_locked(side)
 					if frame is None or seq <= 0:
+						if (wall_b.viewer_count > 0 or ctrl_b.viewer_count > 0) and (t0 - last_standby_t[side]) >= 1.5:
+							last_standby_t[side] = t0
+							standby = _get_standby_jpeg()
+							if standby:
+								if wall_b.viewer_count > 0:
+									wall_b.publish(standby)
+								if ctrl_b.viewer_count > 0:
+									ctrl_b.publish(standby)
 						continue
 					rt = self._tables[side]
 					fh, fw = frame.shape[:2]
@@ -721,6 +750,8 @@ class VisionPipeline:
 	def _raw_preview_loop(self) -> None:
 		last_p_seq = -1
 		last_s_seq = -1
+		last_standby_p = 0.0
+		last_standby_s = 0.0
 		while self._running:
 			any_viewers = self.raw_primary_broadcaster.viewer_count > 0 or (
 				self.raw_secondary_broadcaster is not None and self.raw_secondary_broadcaster.viewer_count > 0
@@ -729,29 +760,44 @@ class VisionPipeline:
 				time.sleep(0.1)
 				continue
 
+			now = time.perf_counter()
 			p_frame = None
 			s_frame = None
+			p_missing = False
+			s_missing = False
 			with self._lock:
-				if self.raw_primary_broadcaster.viewer_count > 0 and self._primary_frame is not None and self._primary_seq != last_p_seq:
-					last_p_seq = self._primary_seq
-					p_frame = self._primary_frame.copy()
-				if (
-					self.raw_secondary_broadcaster is not None
-					and self.raw_secondary_broadcaster.viewer_count > 0
-					and self._secondary_frame is not None
-					and self._secondary_seq != last_s_seq
-				):
-					last_s_seq = self._secondary_seq
-					s_frame = self._secondary_frame.copy()
+				if self.raw_primary_broadcaster.viewer_count > 0:
+					if self._primary_frame is not None and self._primary_seq != last_p_seq:
+						last_p_seq = self._primary_seq
+						p_frame = self._primary_frame.copy()
+					elif self._primary_frame is None and (now - last_standby_p) >= 1.5:
+						last_standby_p = now
+						p_missing = True
+				if self.raw_secondary_broadcaster is not None and self.raw_secondary_broadcaster.viewer_count > 0:
+					if self._secondary_frame is not None and self._secondary_seq != last_s_seq:
+						last_s_seq = self._secondary_seq
+						s_frame = self._secondary_frame.copy()
+					elif self._secondary_frame is None and (now - last_standby_s) >= 1.5:
+						last_standby_s = now
+						s_missing = True
 
 			if p_frame is not None:
 				jpg = encode_raw_frame_jpeg(p_frame, max_width=960)
 				if jpg:
 					self.raw_primary_broadcaster.publish(jpg)
+			elif p_missing:
+				standby = _get_standby_jpeg()
+				if standby:
+					self.raw_primary_broadcaster.publish(standby)
+
 			if s_frame is not None and self.raw_secondary_broadcaster is not None:
 				jpg = encode_raw_frame_jpeg(s_frame, max_width=960)
 				if jpg:
 					self.raw_secondary_broadcaster.publish(jpg)
+			elif s_missing and self.raw_secondary_broadcaster is not None:
+				standby = _get_standby_jpeg()
+				if standby:
+					self.raw_secondary_broadcaster.publish(standby)
 
 			time.sleep(0.066)
 
